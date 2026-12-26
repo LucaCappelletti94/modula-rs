@@ -189,3 +189,45 @@ fn correctly_scoped_items_are_not_flagged() {
     let report = encapsulation(&ir);
     assert!(report.over_exposed.is_empty());
 }
+
+/// `a::target`, visible in the crate, and `a::user`, with `edges` between them.
+fn target_and_user(user: Visibility, edges: &[(usize, usize)]) -> CrateGraph {
+    build(
+        &[("k", None, 0), ("k::a", Some(0), 1)],
+        &[
+            ("k::a::target", 1, Visibility::Crate),
+            ("k::a::user", 1, user),
+        ],
+        edges,
+    )
+}
+
+#[test]
+fn items_whose_visibility_is_not_their_own_are_not_flagged() {
+    for kind in [ItemKind::EnumVariant, ItemKind::Module, ItemKind::Macro] {
+        let mut ir = target_and_user(Visibility::Private, &[(1, 0)]);
+        ir.items[0].kind = kind;
+        assert!(encapsulation(&ir).over_exposed.is_empty(), "{kind:?}");
+    }
+}
+
+#[test]
+fn an_item_without_users_is_not_flagged() {
+    let report = encapsulation(&target_and_user(Visibility::Private, &[]));
+    assert!(report.over_exposed.is_empty());
+    assert_eq!(report.over_exposed_fraction, 0.0);
+}
+
+#[test]
+fn an_item_a_visible_interface_names_is_not_flagged() {
+    for (kind, flagged) in [
+        (RefKind::Signature, false),
+        (RefKind::TraitBound, false),
+        (RefKind::Body, true),
+    ] {
+        let mut ir = target_and_user(Visibility::Crate, &[(1, 0)]);
+        ir.edges[0].kind = kind;
+        let over_exposed = encapsulation(&ir).over_exposed;
+        assert_eq!(!over_exposed.is_empty(), flagged, "{kind:?}");
+    }
+}

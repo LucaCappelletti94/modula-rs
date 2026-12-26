@@ -15,7 +15,7 @@
 
 use std::collections::HashSet;
 
-use modula_ir::{CrateGraph, ItemId, ModuleId, Visibility};
+use modula_ir::{CrateGraph, ItemId, ItemKind, ModuleId, RefKind, Visibility};
 use serde::Serialize;
 
 /// An item exposed more widely than its use-set requires.
@@ -94,12 +94,13 @@ pub fn encapsulation(ir: &CrateGraph) -> EncapsulationReport {
     }
 }
 
-/// Finds items whose declared visibility exceeds what their consumers require.
+/// Finds items whose declared visibility exceeds what their consumers require
+/// and can be narrowed.
 pub(crate) fn over_exposed(ir: &CrateGraph) -> Vec<OverExposure> {
-    // Consumer sets: for each item, the items that reference it.
-    let mut consumers: Vec<Vec<ItemId>> = vec![Vec::new(); ir.items.len()];
+    // Consumer sets: for each item, the items that reference it and how.
+    let mut consumers: Vec<Vec<(ItemId, RefKind)>> = vec![Vec::new(); ir.items.len()];
     for edge in &ir.edges {
-        consumers[edge.to.index()].push(edge.from);
+        consumers[edge.to.index()].push((edge.from, edge.kind));
     }
 
     let mut result = Vec::new();
@@ -113,7 +114,20 @@ pub(crate) fn over_exposed(ir: &CrateGraph) -> Vec<OverExposure> {
             // the trait and cannot be narrowed, so flagging it is a false positive.
             continue;
         }
-        let required = required_visibility(ir, item.id, &consumers[item.id.index()]);
+        // A variant is as visible as its enum, a module's visibility governs the
+        // paths of its contents, and a macro's scope is textual.
+        if matches!(
+            item.kind,
+            ItemKind::EnumVariant | ItemKind::Module | ItemKind::Macro
+        ) {
+            continue;
+        }
+        let consumers = &consumers[item.id.index()];
+        if consumers.is_empty() {
+            // Without a user the graph cannot tell what the item needs.
+            continue;
+        }
+        let required = required_visibility(ir, item.id, consumers);
         if item.visibility.restrictiveness() > required.restrictiveness() {
             result.push(OverExposure {
                 item: item.id,
@@ -132,20 +146,33 @@ pub(crate) fn over_exposed(ir: &CrateGraph) -> Vec<OverExposure> {
 /// Visibility is reasoned about at the real-module level (type containers are
 /// climbed to their `mod`), because Rust has no per-type visibility scope, so
 /// over-exposure must be expressible as actual `pub`/`pub(crate)`/`pub(super)`.
-fn required_visibility(ir: &CrateGraph, item: ItemId, consumers: &[ItemId]) -> Visibility {
+///
+/// An item named in a signature or a bound also needs the visibility of that
+/// declaration, or a private type ends up in a wider interface.
+fn required_visibility(
+    ir: &CrateGraph,
+    item: ItemId,
+    consumers: &[(ItemId, RefKind)],
+) -> Visibility {
     let owner = ir.real_module(ir.item(item).owning_module);
     let krate = ir.item(item).crate_id;
     let mut required = Visibility::Private;
-    for &consumer in consumers {
+    for &(consumer, kind) in consumers {
+        let consumer = ir.item(consumer);
         let needed = needed_visibility(
             ir,
             owner,
             krate,
-            ir.real_module(ir.item(consumer).owning_module),
-            ir.item(consumer).crate_id,
+            ir.real_module(consumer.owning_module),
+            consumer.crate_id,
         );
         if needed.restrictiveness() > required.restrictiveness() {
             required = needed;
+        }
+        if matches!(kind, RefKind::Signature | RefKind::TraitBound)
+            && consumer.visibility.restrictiveness() > required.restrictiveness()
+        {
+            required = consumer.visibility.clone();
         }
     }
     required
@@ -370,9 +397,8 @@ mod tests {
 
     #[test]
     fn trait_dictated_item_is_not_over_exposed() {
-        // One module with two public items and a Body edge item0 -> item1. Both
-        // are used only within their module (or not at all) and are not public
-        // API, so over-exposure flags both.
+        // One module with two public items that are not public API and a Body
+        // edge item0 -> item1.
         let mut g = crate_with(
             &[(None, 0, ModuleKind::Mod)],
             &[
@@ -381,23 +407,10 @@ mod tests {
             ],
         );
         let flagged: Vec<ItemId> = super::over_exposed(&g).iter().map(|o| o.item).collect();
-        assert!(
-            flagged.contains(&ItemId(1)),
-            "a narrowable item used only locally is over-exposed"
-        );
+        assert_eq!(flagged, [ItemId(1)]);
 
-        // Marking item1 as trait-dictated (its visibility follows a trait, so it
-        // cannot be narrowed) removes it from the over-exposed set. item0 stays.
         g.items[1].visibility_fixed_by_trait = true;
-        let flagged: Vec<ItemId> = super::over_exposed(&g).iter().map(|o| o.item).collect();
-        assert!(
-            !flagged.contains(&ItemId(1)),
-            "a trait-dictated item must not be flagged over-exposed"
-        );
-        assert!(
-            flagged.contains(&ItemId(0)),
-            "a normal item is still flagged"
-        );
+        assert!(super::over_exposed(&g).is_empty());
     }
 
     #[test]
