@@ -7,7 +7,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
-use modula_ir::{CrateGraph, Edge, ItemId, ItemKind, ModuleId, RefKind, Visibility};
+use modula_ir::{CrateGraph, Edge, ItemId, ItemKind, ModuleId, RefKind};
 use serde::Serialize;
 
 use crate::cycles::strongly_connected;
@@ -266,7 +266,7 @@ fn shortest_path(
     None
 }
 
-/// The over-exposed head items the author of the change can act on.
+/// The over-exposed head items that are new or were narrower at the base.
 fn newly_over_exposed(
     base: &CrateGraph,
     head: &CrateGraph,
@@ -283,56 +283,16 @@ fn newly_over_exposed(
             .or_insert(rank);
     }
 
-    // How visible the declarations that name an item are. Narrowing the item
-    // below them puts a private type in a wider interface.
-    let mut interface: HashMap<ItemId, Vec<&Visibility>> = HashMap::new();
-    let mut used = HashSet::new();
-    for edge in &head.edges {
-        used.insert(edge.to);
-        if matches!(edge.kind, RefKind::Signature | RefKind::TraitBound) {
-            interface
-                .entry(edge.to)
-                .or_default()
-                .push(&head.item(edge.from).visibility);
-        }
-    }
-
     over_exposed(head)
         .into_iter()
         .filter(|over| {
             let item = head.item(over.item);
-            // A variant is as visible as its enum, a module's visibility governs
-            // the paths of its contents, and a macro's scope is textual.
-            if matches!(
-                item.kind,
-                ItemKind::EnumVariant | ItemKind::Module | ItemKind::Macro
-            ) {
-                return false;
-            }
-            // Without a user the graph cannot tell what the item needs.
-            if !used.contains(&over.item) {
-                return false;
-            }
             let module = head.real_module(item.owning_module);
             let local = (item.kind, local_path(head, module, &item.canonical_path));
             origins
                 .get(&module)
                 .and_then(|&origin| visible_before.get(&(origin, local)))
                 .is_none_or(|&before| item.visibility.restrictiveness() > before)
-        })
-        .filter_map(|mut over| {
-            let widest = interface
-                .get(&over.item)
-                .into_iter()
-                .flatten()
-                .copied()
-                .chain([&over.required])
-                .max_by_key(|visibility| visibility.restrictiveness())
-                .cloned();
-            if let Some(widest) = widest {
-                over.required = widest;
-            }
-            (over.declared.restrictiveness() > over.required.restrictiveness()).then_some(over)
         })
         .collect()
 }
