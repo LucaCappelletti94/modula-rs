@@ -9,6 +9,8 @@ cargo modula --workspace --base origin/main
 
 reports the cycles between modules a branch closes and the items it leaves more visible than their users need.
 
+A comment above an item, such as `// modula: allow(new-cycle)` or `// modula: allow(over-exposed)`, accepts the findings inside it.
+
 The GitHub Action posts the same findings as a review.
 
 ```yaml

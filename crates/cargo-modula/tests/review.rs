@@ -162,6 +162,30 @@ fn a_working_tree_that_closes_a_cycle_is_denied() {
 
 #[test]
 #[ignore = "runs the full extractor; needs a toolchain"]
+fn allowed_findings_are_not_reported() {
+    let directory = repository();
+    let root = directory.path();
+    commit(root, "base");
+    let back = A_CLOSING_A_CYCLE.replace("fn back", "// modula: allow(new-cycle)\nfn back");
+    write(root, "demo/src/a.rs", &back);
+
+    let output = modula(root, &["--base", "main", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let first = report(&output);
+    assert_eq!(first["findings"].as_array().map(Vec::len), Some(1));
+    assert_eq!(first["findings"][0]["rule"], "over-exposed");
+
+    let both = back.replace(
+        "pub(crate) fn helper",
+        "// modula: allow(over-exposed)\npub(crate) fn helper",
+    );
+    write(root, "demo/src/a.rs", &both);
+    let output = modula(root, &["--base", "main", "--json"]);
+    assert_eq!(report(&output)["findings"], serde_json::json!([]));
+}
+
+#[test]
+#[ignore = "runs the full extractor; needs a toolchain"]
 fn commits_on_the_base_after_the_branch_point_are_not_reported() {
     let directory = repository();
     let root = directory.path();

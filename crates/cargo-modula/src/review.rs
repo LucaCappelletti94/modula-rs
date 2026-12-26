@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::Context as _;
-use modula_extract::SelectionError;
+use modula_extract::{SelectionError, allows};
 use modula_extract_api::Extraction;
 use modula_ir::{CrateGraph, CrateId, Location, SCHEMA_VERSION, SourceMap, Visibility};
 use modula_metrics::analysis::{AnalysisConfig, analyze};
@@ -234,19 +234,40 @@ impl Side {
     }
 }
 
-/// The findings of the change, cycles first.
+/// The findings of the change that no comment allows, cycles first.
 fn findings(base: &CrateGraph, head: &Extraction, root: &Path) -> anyhow::Result<Vec<Finding>> {
     let comparison = compare(base, &head.graph, &AnalysisConfig::default().weights)
         .context("comparison failed")?;
-    let mut findings: Vec<Finding> = comparison
+    let cycles = comparison
         .new_cycles
         .iter()
-        .map(|cycle| cycle_finding(head, cycle))
-        .collect();
-    for over in &comparison.over_exposed {
-        findings.push(exposure_finding(head, over, root)?);
+        .map(|cycle| Ok(cycle_finding(head, cycle)));
+    let exposures = comparison
+        .over_exposed
+        .iter()
+        .map(|over| exposure_finding(head, over, root));
+    let mut findings = Vec::new();
+    for finding in cycles.chain(exposures) {
+        let finding = finding?;
+        if !is_allowed(&finding, root)? {
+            findings.push(finding);
+        }
     }
     Ok(findings)
+}
+
+/// Whether a comment in the source allows `finding`.
+fn is_allowed(finding: &Finding, root: &Path) -> anyhow::Result<bool> {
+    let Some(at) = &finding.location else {
+        return Ok(false);
+    };
+    Ok(allows(&read(root, at)?, at.start, finding.rule))
+}
+
+/// The source file of `location`.
+fn read(root: &Path, location: &Location) -> anyhow::Result<String> {
+    let path = root.join(&location.file);
+    std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))
 }
 
 fn cycle_finding(head: &Extraction, cycle: &NewCycle) -> Finding {
@@ -317,13 +338,11 @@ fn narrowed_line(
     if location.start.line != location.end.line {
         return Ok(None);
     }
-    let path = root.join(&location.file);
-    let source =
-        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let source = read(root, location)?;
     let line = source
         .lines()
         .nth(location.start.line as usize - 1)
-        .with_context(|| format!("{} changed during the analysis", path.display()))?;
+        .with_context(|| format!("{} changed during the analysis", location.file))?;
     let (before, after) = (
         &line[..location.start.column as usize - 1],
         &line[location.end.column as usize - 1..],
