@@ -60,3 +60,36 @@ impl SourceMap {
             .or_else(|| self.items.get(&from).map(|item| &item.name))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{ItemLocation, Location, Position, SourceMap};
+    use crate::{ItemId, RefKind};
+
+    fn at(line: u32) -> Location {
+        Location {
+            file: "src/lib.rs".to_owned(),
+            start: Position { line, column: 1 },
+            end: Position { line, column: 2 },
+        }
+    }
+
+    #[test]
+    fn a_reference_without_source_text_falls_back_to_the_name() {
+        let (from, to) = (ItemId(0), ItemId(1));
+        let mut map = SourceMap::default();
+        map.items.insert(
+            from,
+            ItemLocation {
+                declaration: at(1),
+                name: at(2),
+                visibility: None,
+            },
+        );
+        map.edges.insert((from, to, RefKind::Body), at(3));
+
+        assert_eq!(map.reference(from, to, RefKind::Body), Some(&at(3)));
+        assert_eq!(map.reference(from, to, RefKind::Impl), Some(&at(2)));
+        assert_eq!(map.reference(to, from, RefKind::Body), None);
+    }
+}
