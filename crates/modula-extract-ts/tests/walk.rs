@@ -16,7 +16,8 @@ fn fixture() -> PathBuf {
 fn builds_module_tree_and_items() {
     let graph = TsExtractor
         .extract(&ExtractRequest::new(fixture()))
-        .expect("extract");
+        .expect("extract")
+        .graph;
 
     assert_eq!(graph.krate(graph.root_crate).name, "sample");
 
@@ -64,7 +65,8 @@ fn records_import_edges_between_modules() {
 
     let graph = TsExtractor
         .extract(&ExtractRequest::new(fixture()))
-        .expect("extract");
+        .expect("extract")
+        .graph;
     let module_path = |item: ItemId| {
         graph
             .module(graph.item(item).owning_module)
@@ -85,7 +87,8 @@ fn records_within_file_reference_edges() {
 
     let graph = TsExtractor
         .extract(&ExtractRequest::new(fixture()))
-        .expect("extract");
+        .expect("extract")
+        .graph;
     let path = |item: ItemId| graph.item(item).canonical_path.clone();
     let has_edge = graph.edges.iter().any(|e| {
         e.kind == RefKind::Body
@@ -104,7 +107,8 @@ fn analyzes_without_panicking() {
 
     let graph = TsExtractor
         .extract(&ExtractRequest::new(fixture()))
-        .expect("extract");
+        .expect("extract")
+        .graph;
     let result = analyze(&graph, &AnalysisConfig::default()).expect("analyze");
     assert_eq!(result.crate_name, "sample");
 }

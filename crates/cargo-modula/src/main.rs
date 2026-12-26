@@ -111,7 +111,10 @@ fn run(args: &Args) -> anyhow::Result<bool> {
                     all_members: args.workspace,
                 },
             };
-            registry.extract(&request).context("extraction failed")?
+            registry
+                .extract(&request)
+                .context("extraction failed")?
+                .graph
         } else if let Some(indexer) = modula_extract_scip::indexer_for(&args.path) {
             modula_extract_scip::run_indexer(indexer.as_ref(), &args.path)
                 .context("indexing failed")?

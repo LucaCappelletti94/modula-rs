@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+mod locate;
 mod ra;
 
 pub use ra::RaExtractor;

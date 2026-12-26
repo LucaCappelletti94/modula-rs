@@ -79,7 +79,8 @@ impl Dirs {
 pub fn extract_one(crate_dir: &Path) -> Result<()> {
     let graph = RaExtractor
         .extract(&ExtractRequest::new(crate_dir))
-        .context("extraction failed")?;
+        .context("extraction failed")?
+        .graph;
     let bytes = encode_ir_container(&graph)?;
     let mut out = std::io::stdout().lock();
     out.write_all(&bytes).context("writing IR to stdout")?;

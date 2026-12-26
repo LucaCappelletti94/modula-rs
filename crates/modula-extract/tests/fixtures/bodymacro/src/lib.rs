@@ -24,3 +24,12 @@ macro_rules! marker {
 pub fn build() -> Marker {
     marker!()
 }
+
+/// Declares a public struct with the given name.
+macro_rules! declare {
+    ($name:ident) => {
+        pub struct $name;
+    };
+}
+
+declare!(Generated);
