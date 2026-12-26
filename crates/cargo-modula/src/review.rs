@@ -118,6 +118,9 @@ pub(crate) fn run(args: &Args, base: &str) -> anyhow::Result<bool> {
     };
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
+        if args.github {
+            eprint!("{}", report.annotations(args.no_fail));
+        }
     } else {
         print!("{}", report.human());
         if args.github {
