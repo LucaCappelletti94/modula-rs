@@ -4,6 +4,7 @@
 //! Invoked as a cargo subcommand (`cargo modula [PATH]`) or directly
 //! (`cargo-modula modula [PATH]`).
 
+mod config;
 mod git;
 mod review;
 

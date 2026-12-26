@@ -186,6 +186,28 @@ fn allowed_findings_are_not_reported() {
 
 #[test]
 #[ignore = "runs the full extractor; needs a toolchain"]
+fn the_project_sets_the_level_of_each_rule() {
+    let directory = repository();
+    let root = directory.path();
+    commit(root, "base");
+    write(root, "demo/src/a.rs", A_CLOSING_A_CYCLE);
+    write(
+        root,
+        ".modula.toml",
+        "[rules]\nnew-cycle = \"allow\"\nover-exposed = \"deny\"\n",
+    );
+
+    let output = modula(root, &["--base", "main", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report = report(&output);
+    let findings = report["findings"].as_array().expect("findings");
+    assert_eq!(findings.len(), 1, "{report:#}");
+    assert_eq!(findings[0]["rule"], "over-exposed");
+    assert_eq!(findings[0]["level"], "deny");
+}
+
+#[test]
+#[ignore = "runs the full extractor; needs a toolchain"]
 fn commits_on_the_base_after_the_branch_point_are_not_reported() {
     let directory = repository();
     let root = directory.path();
