@@ -177,8 +177,6 @@ fn genuine_public_api_is_not_flagged() {
 
 #[test]
 fn correctly_scoped_items_are_not_flagged() {
-    // g is private and used locally; f is pub(crate) and used from another
-    // module. Neither is over-exposed.
     let ir = build(
         &[("k", None, 0), ("k::a", Some(0), 1), ("k::b", Some(0), 1)],
         &[
@@ -189,9 +187,5 @@ fn correctly_scoped_items_are_not_flagged() {
     );
 
     let report = encapsulation(&ir);
-    // f is pub(crate) and genuinely used cross-module; pub(super) would also
-    // reach it from b (sibling under the root), so `required` is Super, which is
-    // narrower than the declared Crate: f is reported as tightenable.
-    // user is private with no consumers, so it is never flagged.
-    assert!(report.over_exposed.iter().all(|e| e.item == ItemId(0)));
+    assert!(report.over_exposed.is_empty());
 }
