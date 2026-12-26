@@ -196,7 +196,9 @@ impl RaExtractor {
             builder.walk_tests();
 
             let mut ranges = std::mem::take(&mut builder.ranges);
-            builder.locate(&mut ranges);
+            for (from, to, kind) in builder.locate(&mut ranges) {
+                builder.add_edge(from, to, kind);
+            }
             Ok(Extraction {
                 graph: builder.finish(),
                 locations: ranges.into_source_map(&db, &vfs, &repository),
@@ -1007,8 +1009,12 @@ impl<'db> Builder<'db> {
     /// Finds where every item is declared and where its declaration names the
     /// targets of its signature, bound, impl, and import edges. Each definition
     /// is processed in isolation, like the bodies.
-    fn locate(&self, ranges: &mut Ranges) {
+    ///
+    /// Returns the references written in a declaration that its resolved types
+    /// and bounds do not show, such as the bound of an associated type.
+    fn locate(&self, ranges: &mut Ranges) -> Vec<(ItemId, ItemId, RefKind)> {
         let sema = Semantics::new(self.db);
+        let mut unseen = Vec::new();
         for &(def, id) in &self.defs {
             let found = catch_unwind(AssertUnwindSafe(|| {
                 (
@@ -1023,8 +1029,23 @@ impl<'db> Builder<'db> {
                 ranges.items.insert(id, item);
             }
             for (to, range) in named.unwrap_or_default() {
-                self.locate_edge(ranges, (id, to, RefKind::Signature), range);
-                self.locate_edge(ranges, (id, to, RefKind::TraitBound), range);
+                let edges = [RefKind::Signature, RefKind::TraitBound].map(|kind| (id, to, kind));
+                if edges.iter().any(|edge| self.edges.contains_key(edge)) {
+                    for edge in edges {
+                        self.locate_edge(ranges, edge, range);
+                    }
+                    continue;
+                }
+                let kind = match self.items[to.index()].kind {
+                    // A module is only the qualifier of a longer path.
+                    ItemKind::Module => continue,
+                    ItemKind::Trait => RefKind::TraitBound,
+                    _ => RefKind::Signature,
+                };
+                if to != id {
+                    ranges.edges.entry((id, to, kind)).or_insert(range);
+                    unseen.push((id, to, kind));
+                }
             }
         }
 
@@ -1075,6 +1096,7 @@ impl<'db> Builder<'db> {
                 self.locate_edge(ranges, (id, to, RefKind::Import), range);
             }
         }
+        unseen
     }
 
     /// Keeps `range` for an existing edge that has no location yet.
