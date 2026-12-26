@@ -86,6 +86,16 @@ fn normalized(graph: &CrateGraph) -> serde_json::Value {
     serde_json::json!({ "modules": modules, "items": items, "edges": edges })
 }
 
+/// Snapshots a graph with sorted object keys, because `serde_json` keeps
+/// insertion order whenever another workspace member enables `preserve_order`.
+macro_rules! assert_graph_snapshot {
+    ($graph:expr) => {
+        insta::with_settings!({ sort_maps => true }, {
+            insta::assert_json_snapshot!(normalized(&$graph));
+        });
+    };
+}
+
 #[test]
 #[ignore = "loads a cargo workspace via rust-analyzer; run with --include-ignored"]
 fn spike_captures_body_level_cross_module_edge() {
@@ -126,7 +136,7 @@ fn spike_captures_body_level_cross_module_edge() {
         "spike"
     );
 
-    insta::assert_json_snapshot!(normalized(&graph));
+    assert_graph_snapshot!(graph);
 }
 
 #[test]
@@ -209,7 +219,7 @@ fn trait_items_impl_bounds_and_impl_trait_produce_edges() {
         "missing impl-Trait return edge provide -> Marker"
     );
 
-    insta::assert_json_snapshot!(normalized(&graph));
+    assert_graph_snapshot!(graph);
 }
 
 #[test]
@@ -727,5 +737,5 @@ fn rich_captures_signature_impl_and_method_edges() {
         "rich::types"
     );
 
-    insta::assert_json_snapshot!(normalized(&graph));
+    assert_graph_snapshot!(graph);
 }
