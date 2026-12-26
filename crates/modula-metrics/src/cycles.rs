@@ -58,8 +58,7 @@ impl TangleReport {
     }
 }
 
-/// The strongly connected components with more than one module, as node indices
-/// of `agg`.
+/// The components of the graph of `arcs` over `nodes` nodes with more than one node.
 pub(crate) fn strongly_connected(
     nodes: usize,
     arcs: impl ExactSizeIterator<Item = (usize, usize)>,
