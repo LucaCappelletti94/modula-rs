@@ -4,13 +4,16 @@
 //! Invoked as a cargo subcommand (`cargo modula [PATH]`) or directly
 //! (`cargo-modula modula [PATH]`).
 
-use std::path::PathBuf;
+mod git;
+mod review;
+
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Context as _;
 use clap::Parser;
 use modula_extract::RaExtractor;
-use modula_extract_api::{ExtractOptions, ExtractRequest, Registry};
+use modula_extract_api::{ExtractOptions, ExtractRequest, Extraction, Registry};
 use modula_metrics::analysis::{AnalysisConfig, analyze};
 use modula_metrics::report::{Gates, evaluate_gates, to_human, to_json};
 
@@ -72,6 +75,29 @@ struct Args {
     /// Fail if the over-exposed fraction exceeds this threshold.
     #[arg(long, value_name = "FRACTION")]
     max_overexposed: Option<f64>,
+
+    /// Report only what the project gained since it left this revision, instead
+    /// of scoring it.
+    #[arg(
+        long,
+        value_name = "REV",
+        conflicts_with_all = [
+            "scip", "emit_ir", "emit_ir_to", "min_headline", "require_acyclic", "max_overexposed",
+        ]
+    )]
+    base: Option<String>,
+
+    /// Compare this revision with the base instead of the working tree.
+    #[arg(long, value_name = "REV", requires = "base")]
+    head: Option<String>,
+
+    /// Print GitHub workflow annotations next to the findings.
+    #[arg(long, requires = "base", conflicts_with = "json")]
+    github: bool,
+
+    /// Exit 0 even when a finding denies the change.
+    #[arg(long, requires = "base")]
+    no_fail: bool,
 }
 
 fn main() -> ExitCode {
@@ -91,6 +117,9 @@ fn main() -> ExitCode {
 
 /// Runs the analysis and prints the report. Returns whether the gates passed.
 fn run(args: &Args) -> anyhow::Result<bool> {
+    if let Some(base) = &args.base {
+        return review::run(args, base);
+    }
     let graph = if let Some(scip) = &args.scip {
         modula_extract_scip::lower_path(scip).context("lowering SCIP index")?
     } else {
@@ -102,19 +131,7 @@ fn run(args: &Args) -> anyhow::Result<bool> {
         let mut registry = Registry::new();
         registry.register(Box::new(RaExtractor));
         if registry.detect(&args.path).is_some() {
-            let request = ExtractRequest {
-                root: args.path.clone(),
-                language: None,
-                options: ExtractOptions {
-                    include_dependencies: false,
-                    member: args.package.clone(),
-                    all_members: args.workspace,
-                },
-            };
-            registry
-                .extract(&request)
-                .context("extraction failed")?
-                .graph
+            extract(args, &args.path, None)?.graph
         } else if let Some(indexer) = modula_extract_scip::indexer_for(&args.path) {
             modula_extract_scip::run_indexer(indexer.as_ref(), &args.path)
                 .context("indexing failed")?
@@ -168,6 +185,25 @@ fn run(args: &Args) -> anyhow::Result<bool> {
         }
     }
     Ok(outcome.passed)
+}
+
+/// Extracts the Rust project at `path` with the member selection of `args`,
+/// building into `build_dir` when given.
+fn extract(args: &Args, path: &Path, build_dir: Option<&Path>) -> anyhow::Result<Extraction> {
+    let mut registry = Registry::new();
+    registry.register(Box::new(RaExtractor));
+    registry
+        .extract(&ExtractRequest {
+            root: path.to_path_buf(),
+            language: None,
+            options: ExtractOptions {
+                include_dependencies: false,
+                member: args.package.clone(),
+                all_members: args.workspace,
+                build_dir: build_dir.map(Path::to_path_buf),
+            },
+        })
+        .context("extraction failed")
 }
 
 /// Encodes a graph as the compact, zstd-compressed binary IR container that the

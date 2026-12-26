@@ -229,6 +229,9 @@ dependencies = [
  "modula-extract-scip",
  "modula-ir",
  "modula-metrics",
+ "serde",
+ "serde_json",
+ "tempfile",
  "zstd",
 ]
 
@@ -1547,6 +1550,7 @@ dependencies = [
  "ra_ap_syntax",
  "ra_ap_vfs",
  "serde_json",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

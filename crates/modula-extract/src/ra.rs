@@ -21,7 +21,8 @@ use ra_ap_ide::{Edition, RootDatabase};
 use ra_ap_load_cargo::{LoadCargoConfig, ProcMacroServerChoice, load_workspace};
 use ra_ap_paths::{AbsPathBuf, Utf8PathBuf};
 use ra_ap_project_model::{
-    CargoConfig, ProjectManifest, ProjectWorkspace, ProjectWorkspaceKind, RustLibSource, TargetKind,
+    CargoConfig, ProjectManifest, ProjectWorkspace, ProjectWorkspaceKind, RustLibSource,
+    TargetDirectoryConfig, TargetKind,
 };
 use ra_ap_syntax::ast::{HasModuleItem as _, HasName as _, HasVisibility as _};
 use ra_ap_syntax::{AstNode as _, SyntaxNode, ast};
@@ -36,6 +37,7 @@ use std::path::{Path, PathBuf};
 
 use modula_extract_api::{ExtractRequest, Extraction, Extractor, Language, Rust};
 
+use crate::SelectionError;
 use crate::locate::{self, ItemRanges, Ranges};
 
 /// rust-analyzer version this extractor is pinned against, recorded in the IR
@@ -49,6 +51,7 @@ pub struct RaExtractor;
 /// Rust-specific selection, derived from a language-neutral [`ExtractRequest`].
 struct RustOptions {
     manifest_path: PathBuf,
+    target_dir_config: TargetDirectoryConfig,
     package: Option<String>,
     workspace: bool,
 }
@@ -70,6 +73,12 @@ impl Extractor for RaExtractor {
     fn extract(&self, req: &ExtractRequest) -> anyhow::Result<Extraction> {
         let opts = RustOptions {
             manifest_path: resolve_manifest(&req.root)?,
+            target_dir_config: match &req.options.build_dir {
+                Some(directory) => {
+                    TargetDirectoryConfig::Directory(absolute_path(directory)?.into())
+                }
+                None => TargetDirectoryConfig::None,
+            },
             package: req.options.member.clone(),
             workspace: req.options.all_members,
         };
@@ -104,6 +113,7 @@ impl RaExtractor {
         // (release) for loading and indexing std.
         let cargo_config = CargoConfig {
             sysroot: Some(RustLibSource::Discover),
+            target_dir_config: opts.target_dir_config.clone(),
             ..Default::default()
         };
         let load_config = LoadCargoConfig {
@@ -120,7 +130,7 @@ impl RaExtractor {
 
         // Resolve the manifest, load the project workspace (kept so we can read
         // its cargo target metadata), and pick the lib/bin target roots to keep.
-        let manifest_abs = absolute_manifest(&opts.manifest_path)?;
+        let manifest_abs = absolute_path(&opts.manifest_path)?;
         let manifest_path = Path::new(manifest_abs.as_str());
         let repository = locate::repository_root(manifest_path.parent().unwrap_or(manifest_path));
         let manifest = ProjectManifest::discover_single(manifest_abs.as_path())?;
@@ -1197,8 +1207,8 @@ struct Selection {
     lib_root: Option<String>,
 }
 
-/// Resolves a possibly-relative manifest path to an absolute UTF-8 path.
-fn absolute_manifest(path: &std::path::Path) -> anyhow::Result<AbsPathBuf> {
+/// Resolves a possibly-relative path to an absolute UTF-8 path.
+fn absolute_path(path: &Path) -> anyhow::Result<AbsPathBuf> {
     let joined = std::env::current_dir()?.join(path);
     let canonical = joined.canonicalize().unwrap_or(joined);
     let utf8 = Utf8PathBuf::from_path_buf(canonical)
@@ -1215,7 +1225,7 @@ fn select_targets(
 ) -> anyhow::Result<Selection> {
     let cargo = match &workspace.kind {
         ProjectWorkspaceKind::Cargo { cargo, .. } => cargo,
-        _ => anyhow::bail!("modula only supports cargo workspaces"),
+        _ => return Err(SelectionError::NotCargo.into()),
     };
 
     let members: Vec<_> = cargo.packages().filter(|p| cargo[*p].is_member).collect();
@@ -1237,9 +1247,9 @@ fn select_targets(
 
     if selected.is_empty() {
         if let Some(name) = &opts.package {
-            anyhow::bail!("package `{name}` not found in workspace");
+            return Err(SelectionError::PackageNotFound(name.clone()).into());
         }
-        anyhow::bail!("no package found at the given path; pass --package <NAME> or --workspace");
+        return Err(SelectionError::NoPackageAtPath.into());
     }
 
     let mut roots = HashSet::new();

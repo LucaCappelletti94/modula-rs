@@ -50,6 +50,7 @@ postcard = { version = "1", features = ["alloc"] }
 ruzstd = "0.9.1"
 # C-backed zstd, native only (compression). Lives in the heavy/native crates.
 zstd = "0.14.6"
+tempfile = "3"
 thiserror = "2"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
