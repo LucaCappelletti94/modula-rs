@@ -360,7 +360,7 @@ impl<'db> Builder<'db> {
             // Members of a trait impl take their visibility from the trait and
             // cannot be narrowed, so the over-exposure metric must skip them.
             // Inherent impl methods carry no trait and stay narrowable.
-            let is_trait_impl = imp.trait_(self.db).is_some();
+            let implemented = imp.trait_(self.db);
 
             for assoc in imp.items(self.db) {
                 let def = match assoc {
@@ -373,8 +373,20 @@ impl<'db> Builder<'db> {
                     if let Some(type_id) = self_type_id {
                         self.assoc_owner.insert(assoc_id, type_id);
                     }
-                    if is_trait_impl {
-                        self.items[assoc_id.index()].visibility_fixed_by_trait = true;
+                    if let Some(trait_) = implemented {
+                        let item = &mut self.items[assoc_id.index()];
+                        item.visibility_fixed_by_trait = true;
+                        // The type behind an associated type is part of the
+                        // interface that the trait and the implementing type share.
+                        if matches!(def, ModuleDef::TypeAlias(_)) {
+                            let of_trait = trait_.visibility(self.db);
+                            let of_type = self_adt.map(|adt| adt.visibility(self.db));
+                            item.visibility = std::iter::once(of_trait)
+                                .chain(of_type)
+                                .map(|it| map_visibility(self.db, it, module, edition))
+                                .min_by_key(Visibility::restrictiveness)
+                                .unwrap_or(Visibility::Private);
+                        }
                     }
                 }
             }
@@ -977,13 +989,45 @@ impl<'db> Builder<'db> {
             .map(|(_, item)| item)
             .collect();
         graph.compute_public_api_with_reexports(&public_reexports);
-        // A method is as reachable as its type, whatever module holds the impl.
-        for (assoc, owner) in self.assoc_owner {
-            let public = graph.item(owner).reachable_pub_api;
-            let item = &mut graph.items[assoc.index()];
-            item.reachable_pub_api = public && item.visibility == Visibility::Public;
-        }
+        expose_through_signatures(&mut graph, &self.assoc_owner);
         graph
+    }
+}
+
+/// Marks as public API what callers reach through the public items: the public
+/// members of a public type, whatever module holds the impl, and the public
+/// types a public signature names, even when their own path is private.
+fn expose_through_signatures(graph: &mut CrateGraph, owners: &BTreeMap<ItemId, ItemId>) {
+    let mut exposes: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
+    for (&member, &owner) in owners {
+        graph.items[member.index()].reachable_pub_api = false;
+        exposes.entry(owner).or_default().push(member);
+    }
+    for edge in &graph.edges {
+        // The fields of a type may be private, so they expose nothing.
+        let has_fields = matches!(
+            graph.item(edge.from).kind,
+            ItemKind::Struct | ItemKind::Enum | ItemKind::Union
+        );
+        if edge.kind == RefKind::Signature && !has_fields {
+            exposes.entry(edge.from).or_default().push(edge.to);
+        }
+    }
+
+    let mut pending: Vec<ItemId> = graph
+        .items
+        .iter()
+        .filter(|item| item.reachable_pub_api)
+        .map(|item| item.id)
+        .collect();
+    while let Some(id) = pending.pop() {
+        for exposed in exposes.remove(&id).unwrap_or_default() {
+            let item = &mut graph.items[exposed.index()];
+            if item.visibility == Visibility::Public && !item.reachable_pub_api {
+                item.reachable_pub_api = true;
+                pending.push(exposed);
+            }
+        }
     }
 }
 
