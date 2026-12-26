@@ -179,6 +179,72 @@ fn a_renamed_module_keeps_its_cycle_and_its_items() {
     assert!(exposed(&base, &head).is_empty());
 }
 
+/// A module whose items each have a private caller next to them.
+fn module_with(name: &'static str, items: &[&'static str]) -> CrateGraph {
+    let mut declared = vec![(name, "caller", Visibility::Private)];
+    declared.extend(items.iter().map(|&item| (name, item, Visibility::Crate)));
+    let paths: Vec<_> = items.iter().map(|item| format!("{name}::{item}")).collect();
+    let caller = format!("{name}::caller");
+    let calls: Vec<_> = paths
+        .iter()
+        .map(|path| (caller.as_str(), path.as_str(), RefKind::Body))
+        .collect();
+    graph(&declared, &calls)
+}
+
+#[test]
+fn a_module_that_shares_only_half_its_items_is_new() {
+    // `caller` and `f` are shared, two of four items.
+    let base = module_with("old", &["f", "g", "h"]);
+    let head = module_with("new", &["f", "x", "y"]);
+    let found = exposed(&base, &head);
+    assert_eq!(found.len(), 3, "{found:?}");
+    assert_eq!(found[0].0, "k::new::f");
+}
+
+#[test]
+fn only_the_closest_of_two_modules_is_the_renamed_one() {
+    let base = module_with("old", &["f", "g"]);
+    let head = graph(
+        &[
+            ("copy", "caller", Visibility::Private),
+            ("copy", "f", Visibility::Crate),
+            ("renamed", "caller", Visibility::Private),
+            ("renamed", "f", Visibility::Crate),
+            ("renamed", "g", Visibility::Crate),
+        ],
+        &[
+            ("copy::caller", "copy::f", RefKind::Body),
+            ("renamed::caller", "renamed::f", RefKind::Body),
+            ("renamed::caller", "renamed::g", RefKind::Body),
+        ],
+    );
+    assert_eq!(
+        exposed(&base, &head),
+        [("k::copy::f".to_owned(), Visibility::Private)]
+    );
+}
+
+#[test]
+fn the_reported_reference_is_the_one_that_makes_the_dependency() {
+    let items = ["a", "b", "c"].map(|module| (module, "f", Visibility::Crate));
+    let forward = ("a::f", "b::f", RefKind::Body);
+    let base = graph(&items, &[forward]);
+    let head = graph(
+        &items,
+        &[
+            forward,
+            ("b::f", "c::f", RefKind::Body),
+            ("b::f", "a::f", RefKind::Import),
+            ("b::f", "a::f", RefKind::Signature),
+        ],
+    );
+    let found = run(&base, &head).new_cycles;
+    assert_eq!(found.len(), 1);
+    assert_eq!(head.item(found[0].to).canonical_path, "k::a::f");
+    assert_eq!(found[0].kind, RefKind::Signature);
+}
+
 #[test]
 fn a_deleted_module_reports_nothing() {
     let base = modules(&["a", "b", "c"], &[("a", "b"), ("b", "c"), ("c", "a")]);
@@ -250,6 +316,23 @@ fn a_type_in_a_visible_signature_is_not_reported() {
     );
     let found = exposed(&graph(&[], &[]), &head);
     assert!(found.iter().all(|(path, _)| path != "k::a::Type"));
+}
+
+#[test]
+fn the_widest_signature_decides_what_a_type_needs() {
+    let items = [
+        ("a", "Type", Visibility::Public),
+        ("a", "private", Visibility::Private),
+        ("a", "shared", Visibility::Crate),
+    ];
+    let private = ("a::private", "a::Type", RefKind::Signature);
+    let shared = ("a::shared", "a::Type", RefKind::Signature);
+    for users in [[private, shared], [shared, private]] {
+        assert_eq!(
+            exposed(&graph(&[], &[]), &graph(&items, &users)),
+            [("k::a::Type".to_owned(), Visibility::Crate)]
+        );
+    }
 }
 
 #[test]

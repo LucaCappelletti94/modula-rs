@@ -4,7 +4,8 @@
 //! Ids are private to one extraction, so the two graphs are matched by canonical
 //! path, after pairing the modules that were renamed or moved.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use modula_ir::{CrateGraph, ItemId, ItemKind, ModuleId, RefKind, Visibility};
 use serde::Serialize;
@@ -115,7 +116,7 @@ fn module_origins(base: &CrateGraph, head: &CrateGraph) -> HashMap<ModuleId, Mod
             }
         }
     }
-    candidates.sort_by_key(|&(shared, module, origin)| (usize::MAX - shared, module, origin));
+    candidates.sort_by_key(|&(shared, module, origin)| (Reverse(shared), module, origin));
     let mut taken = HashSet::new();
     for (_, module, origin) in candidates {
         if !origins.contains_key(&module) && taken.insert(origin) {
@@ -160,20 +161,20 @@ fn new_cycles(
         _ => true,
     };
 
+    let mut successors: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for &(from, to) in after.inter.keys() {
+        successors.entry(from).or_default().push(to);
+    }
+
     let mut found = Vec::new();
     for component in strongly_connected(&after)? {
-        let members: HashSet<usize> = component.into_iter().collect();
-        let mut successors: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for &(from, to) in after.inter.keys() {
-            if members.contains(&from) && members.contains(&to) {
-                successors.entry(from).or_default().push(to);
-            }
-        }
+        let members: BTreeSet<usize> = component.into_iter().collect();
         // The base components form a DAG, so a head component that spans several
         // of them holds a new dependency between two of them.
-        let shortest = successors
+        let shortest = members
             .iter()
-            .flat_map(|(&from, targets)| targets.iter().map(move |&to| (from, to)))
+            .flat_map(|from| successors[from].iter().map(move |to| (*from, *to)))
+            .filter(|(_, to)| members.contains(to))
             .filter(|&(from, to)| !together(from, to) && is_new(from, to))
             .filter_map(|(from, to)| shortest_path(&successors, to, from))
             .min_by_key(Vec::len);
@@ -251,20 +252,15 @@ fn newly_over_exposed(
 
     // How visible the declarations that name an item are. Narrowing the item
     // below them puts a private type in a wider interface.
-    let mut interface: HashMap<ItemId, &Visibility> = HashMap::new();
+    let mut interface: HashMap<ItemId, Vec<&Visibility>> = HashMap::new();
     let mut used = HashSet::new();
     for edge in &head.edges {
         used.insert(edge.to);
         if matches!(edge.kind, RefKind::Signature | RefKind::TraitBound) {
-            let user = &head.item(edge.from).visibility;
             interface
                 .entry(edge.to)
-                .and_modify(|widest| {
-                    if user.restrictiveness() > widest.restrictiveness() {
-                        *widest = user;
-                    }
-                })
-                .or_insert(user);
+                .or_default()
+                .push(&head.item(edge.from).visibility);
         }
     }
 
@@ -292,10 +288,16 @@ fn newly_over_exposed(
                 .is_none_or(|&before| item.visibility.restrictiveness() > before)
         })
         .filter_map(|mut over| {
-            if let Some(&widest) = interface.get(&over.item)
-                && widest.restrictiveness() > over.required.restrictiveness()
-            {
-                over.required = widest.clone();
+            let widest = interface
+                .get(&over.item)
+                .into_iter()
+                .flatten()
+                .copied()
+                .chain([&over.required])
+                .max_by_key(|visibility| visibility.restrictiveness())
+                .cloned();
+            if let Some(widest) = widest {
+                over.required = widest;
             }
             (over.declared.restrictiveness() > over.required.restrictiveness()).then_some(over)
         })
