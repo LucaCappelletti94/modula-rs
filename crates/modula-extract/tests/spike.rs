@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use modula_extract::RaExtractor;
 use modula_extract_api::{ExtractRequest, Extractor};
-use modula_ir::{CrateGraph, RefKind};
+use modula_ir::{CrateGraph, RefKind, Visibility};
 
 fn fixture_manifest(name: &str) -> PathBuf {
     [
@@ -549,6 +549,63 @@ fn pub_use_reexport_marks_item_as_public_api() {
     assert!(
         !is_public("reexport::private::OnlyPrivate"),
         "private use must not be public API"
+    );
+}
+
+#[test]
+#[ignore = "loads a cargo workspace via rust-analyzer; run with --include-ignored"]
+fn a_type_named_by_a_public_signature_exposes_its_methods() {
+    let graph = RaExtractor
+        .extract(&opts("interface"))
+        .expect("extraction succeeds")
+        .graph;
+    let is_public = |path: &str| {
+        graph
+            .items
+            .iter()
+            .find(|item| item.canonical_path == path)
+            .unwrap_or_else(|| panic!("{path} extracted"))
+            .reachable_pub_api
+    };
+
+    assert!(is_public("interface::private::Aliased"));
+    assert!(is_public("interface::private::Aliased::exposed"));
+    assert!(is_public("interface::private::Chained::chained"));
+    assert!(is_public("interface::private::Returned::called"));
+
+    assert!(!is_public("interface::private::Aliased::internal"));
+    assert!(!is_public("interface::private::Unexposed::unexposed"));
+    assert!(!is_public("interface::private::Field"));
+    assert!(!is_public("interface::private::Field::hidden"));
+}
+
+#[test]
+#[ignore = "loads a cargo workspace via rust-analyzer; run with --include-ignored"]
+fn an_associated_type_is_as_visible_as_its_trait_and_type() {
+    let graph = RaExtractor
+        .extract(&opts("interface"))
+        .expect("extraction succeeds")
+        .graph;
+    let visibility = |path: &str| {
+        &graph
+            .items
+            .iter()
+            .find(|item| item.canonical_path == path)
+            .unwrap_or_else(|| panic!("{path} extracted"))
+            .visibility
+    };
+
+    assert_eq!(
+        visibility("interface::private::Returned::Item"),
+        &Visibility::Public
+    );
+    assert_eq!(
+        visibility("interface::private::Returned::Checkpoint"),
+        &Visibility::Crate
+    );
+    assert_eq!(
+        visibility("interface::private::Local::Checkpoint"),
+        &Visibility::Private
     );
 }
 
