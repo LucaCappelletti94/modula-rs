@@ -194,12 +194,17 @@ fn module_with(name: &'static str, items: &[&'static str]) -> CrateGraph {
 
 #[test]
 fn a_module_that_shares_only_half_its_items_is_new() {
-    // `caller` and `f` are shared, two of four items.
-    let base = module_with("old", &["f", "g", "h"]);
-    let head = module_with("new", &["f", "x", "y"]);
-    let found = exposed(&base, &head);
-    assert_eq!(found.len(), 3, "{found:?}");
-    assert_eq!(found[0].0, "k::new::f");
+    let head = graph(
+        &[
+            ("new", "other", Visibility::Private),
+            ("new", "f", Visibility::Crate),
+        ],
+        &[("new::other", "new::f", RefKind::Body)],
+    );
+    assert_eq!(
+        exposed(&module_with("old", &["f"]), &head),
+        [("k::new::f".to_owned(), Visibility::Private)]
+    );
 }
 
 #[test]
