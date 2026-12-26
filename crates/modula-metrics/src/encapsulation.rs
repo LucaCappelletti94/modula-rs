@@ -164,7 +164,13 @@ fn needed_visibility(
         Visibility::Private
     } else if consumer_crate == krate {
         match ir.module(owner).parent {
-            Some(parent) if is_within_subtree(ir, consumer_owner, parent) => Visibility::Super,
+            // Directly under the root, `pub(super)` already spans the crate.
+            Some(parent)
+                if ir.module(parent).parent.is_some()
+                    && is_within_subtree(ir, consumer_owner, parent) =>
+            {
+                Visibility::Super
+            }
             _ => Visibility::Crate,
         }
     } else {
@@ -392,6 +398,38 @@ mod tests {
             flagged.contains(&ItemId(0)),
             "a normal item is still flagged"
         );
+    }
+
+    #[test]
+    fn super_is_narrower_than_crate_only_below_the_top_level() {
+        // Two sibling modules, first directly under the root, then one level down.
+        let top = [
+            (None, 0, ModuleKind::Mod),
+            (Some(0), 1, ModuleKind::Mod),
+            (Some(0), 1, ModuleKind::Mod),
+        ];
+        let nested = [
+            (None, 0, ModuleKind::Mod),
+            (Some(0), 1, ModuleKind::Mod),
+            (Some(1), 2, ModuleKind::Mod),
+            (Some(1), 2, ModuleKind::Mod),
+        ];
+        let required = |modules: &[_], user, owner| {
+            let items = [
+                (user, ItemKind::Function, false),
+                (owner, ItemKind::Function, false),
+            ];
+            let mut g = crate_with(modules, &items);
+            g.items[1].visibility = Visibility::Crate;
+            super::over_exposed(&g)
+                .into_iter()
+                .find(|over| over.item == ItemId(1))
+                .map(|over| over.required)
+        };
+        assert_eq!(required(&top, 1, 2), None);
+        assert_eq!(required(&nested, 2, 3), Some(Visibility::Super));
+        // A user outside the parent needs the whole crate.
+        assert_eq!(required(&nested, 0, 3), None);
     }
 
     #[test]

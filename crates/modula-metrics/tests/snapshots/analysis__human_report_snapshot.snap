@@ -5,10 +5,10 @@ expression: to_human(&result)
 Modularity report for crate `k`
   8 items, 3 modules (2 in the dependency graph)
 
-Headline score: 0.723 / 1.000
+Headline score: 0.736 / 1.000
   cohesion       : 0.872
   acyclicity     : 1.000
-  encapsulation  : 0.000
+  encapsulation  : 0.062
 
 Leakiest modules (cohesion | Ca | Ce | instability):
   k::a                         0.923 |  0 |  1 | 1.000
@@ -16,12 +16,12 @@ Leakiest modules (cohesion | Ca | Ce | instability):
 
 Tangle: none (module graph is a clean DAG)
 
-Over-exposed items (8):
+Over-exposed items (7):
   k::item0                         Crate -> Private
   k::item1                         Crate -> Private
   k::item2                         Crate -> Private
   k::item3                         Crate -> Private
-  k::item4                         Crate -> Super
+  k::item5                         Crate -> Private
 
 Leaks (cross-module references into internals, 1 of 1 cross-module refs):
   k::item3 -> k::item4 (Crate)
