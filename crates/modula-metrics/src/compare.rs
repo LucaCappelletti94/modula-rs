@@ -7,13 +7,12 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
-use modula_ir::{CrateGraph, ItemId, ItemKind, ModuleId, RefKind, Visibility};
+use modula_ir::{CrateGraph, Edge, ItemId, ItemKind, ModuleId, RefKind, Visibility};
 use serde::Serialize;
 
 use crate::cycles::strongly_connected;
 use crate::encapsulation::{OverExposure, over_exposed};
 use crate::graph::GraphError;
-use crate::module_graph::ModuleAggregation;
 use crate::weighting::RefKindWeights;
 
 /// What the head graph has that the base graph does not. Every id belongs to the
@@ -27,7 +26,8 @@ pub struct Comparison {
     pub over_exposed: Vec<OverExposure>,
 }
 
-/// A module cycle closed by a dependency the base does not have.
+/// A cycle of sibling modules closed by a dependency the base does not have. A
+/// module stands for everything inside it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct NewCycle {
     /// The shortest way around the cycle. The first module holds the new
@@ -60,16 +60,19 @@ pub fn compare(
 /// An item within its module: its kind and its path below the module.
 type LocalItem<'a> = (ItemKind, &'a str);
 
-/// The items of every real module, module stubs left out.
+/// The items in and below every real module, module stubs left out.
 fn module_items(ir: &CrateGraph) -> BTreeMap<ModuleId, HashSet<LocalItem<'_>>> {
     let mut items: BTreeMap<ModuleId, HashSet<LocalItem<'_>>> = BTreeMap::new();
     for item in &ir.items {
         if item.kind != ItemKind::Module {
-            let module = ir.real_module(item.owning_module);
-            items
-                .entry(module)
-                .or_default()
-                .insert((item.kind, local_path(ir, module, &item.canonical_path)));
+            let mut enclosing = Some(ir.real_module(item.owning_module));
+            while let Some(module) = enclosing {
+                items
+                    .entry(module)
+                    .or_default()
+                    .insert((item.kind, local_path(ir, module, &item.canonical_path)));
+                enclosing = ir.module(module).parent;
+            }
         }
     }
     items
@@ -126,6 +129,45 @@ fn module_origins(base: &CrateGraph, head: &CrateGraph) -> HashMap<ModuleId, Mod
     origins
 }
 
+/// The first reference behind each dependency between two sibling modules, by
+/// module index. A reference counts for the siblings that hold its two ends.
+fn sibling_dependencies<'a>(
+    ir: &'a CrateGraph,
+    weights: &RefKindWeights,
+) -> BTreeMap<(usize, usize), &'a Edge> {
+    let mut dependencies = BTreeMap::new();
+    for edge in &ir.edges {
+        if weights.edge_weight(edge) > 0.0
+            && let Some((from, to)) = siblings_around(
+                ir,
+                ir.real_module(ir.item(edge.from).owning_module),
+                ir.real_module(ir.item(edge.to).owning_module),
+            )
+        {
+            dependencies
+                .entry((from.index(), to.index()))
+                .or_insert(edge);
+        }
+    }
+    dependencies
+}
+
+/// The two siblings that hold `a` and `b`, `None` when one module holds the
+/// other, since a module and its submodules are written to use each other.
+fn siblings_around(ir: &CrateGraph, a: ModuleId, b: ModuleId) -> Option<(ModuleId, ModuleId)> {
+    let depth = ir.module(a).depth.min(ir.module(b).depth);
+    let mut a = ir.ancestor_module_at_depth(a, depth);
+    let mut b = ir.ancestor_module_at_depth(b, depth);
+    if a == b {
+        return None;
+    }
+    while ir.module(a).parent != ir.module(b).parent {
+        a = ir.module(a).parent?;
+        b = ir.module(b).parent?;
+    }
+    Some((a, b))
+}
+
 /// Finds the head components that were not one component at the base.
 fn new_cycles(
     base: &CrateGraph,
@@ -133,18 +175,18 @@ fn new_cycles(
     origins: &HashMap<ModuleId, ModuleId>,
     weights: &RefKindWeights,
 ) -> Result<Vec<NewCycle>, GraphError> {
-    let before = ModuleAggregation::build(base, weights);
-    let after = ModuleAggregation::build(head, weights);
+    let before = sibling_dependencies(base, weights);
+    let after = sibling_dependencies(head, weights);
 
     let mut component_before: HashMap<usize, usize> = HashMap::new();
-    for (index, component) in strongly_connected(&before)?.into_iter().enumerate() {
+    let components = strongly_connected(base.modules.len(), before.keys().copied())?;
+    for (index, component) in components.into_iter().enumerate() {
         component_before.extend(component.into_iter().map(|node| (node, index)));
     }
     let origin = |node: usize| {
         origins
-            .get(&after.nodes[node])
-            .and_then(|module| before.index_of.get(module))
-            .copied()
+            .get(&head.modules[node].id)
+            .map(|module| module.index())
     };
     // Whether the base already had both modules in one cycle.
     let together = |a: usize, b: usize| match (origin(a), origin(b)) {
@@ -157,17 +199,17 @@ fn new_cycles(
         _ => false,
     };
     let is_new = |a: usize, b: usize| match (origin(a), origin(b)) {
-        (Some(a), Some(b)) => !before.inter.contains_key(&(a, b)),
+        (Some(a), Some(b)) => !before.contains_key(&(a, b)),
         _ => true,
     };
 
     let mut successors: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for &(from, to) in after.inter.keys() {
+    for &(from, to) in after.keys() {
         successors.entry(from).or_default().push(to);
     }
 
     let mut found = Vec::new();
-    for component in strongly_connected(&after)? {
+    for component in strongly_connected(head.modules.len(), after.keys().copied())? {
         let members: BTreeSet<usize> = component.into_iter().collect();
         // The base components form a DAG, so a head component that spans several
         // of them holds a new dependency between two of them.
@@ -183,18 +225,9 @@ fn new_cycles(
         };
         // The path runs from the target back to the source, which goes first.
         path.rotate_right(1);
-        let (source, target) = (after.nodes[path[0]], after.nodes[path[1]]);
-        let edge = head
-            .edges
-            .iter()
-            .find(|edge| {
-                weights.edge_weight(edge) > 0.0
-                    && head.real_module(head.item(edge.from).owning_module) == source
-                    && head.real_module(head.item(edge.to).owning_module) == target
-            })
-            .expect("a module dependency comes from at least one weighted item edge");
+        let edge = after[&(path[0], path[1])];
         found.push(NewCycle {
-            modules: path.into_iter().map(|node| after.nodes[node]).collect(),
+            modules: path.into_iter().map(|node| head.modules[node].id).collect(),
             from: edge.from,
             to: edge.to,
             kind: edge.kind,

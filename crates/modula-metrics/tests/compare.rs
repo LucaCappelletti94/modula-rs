@@ -7,34 +7,37 @@ use modula_ir::{
 use modula_metrics::compare::{Comparison, compare};
 use modula_metrics::weighting::RefKindWeights;
 
-/// Builds a crate `k` from `(module, item, visibility)` declarations and
-/// `(from, to, kind)` references between `module::item` paths. Every module is a
-/// private child of the root.
-fn graph(items: &[(&str, &str, Visibility)], references: &[(&str, &str, RefKind)]) -> CrateGraph {
-    let module = |id: usize, name: &str| Module {
-        id: ModuleId(u32::try_from(id).unwrap()),
+/// The private module at `path`, added with its parents when it is missing.
+fn module_at(modules: &mut Vec<Module>, path: &str) -> ModuleId {
+    if let Some(module) = modules.iter().find(|module| module.canonical_path == path) {
+        return module.id;
+    }
+    let (parent, name) = match path.rsplit_once("::") {
+        Some((parent, name)) => (Some(module_at(modules, parent)), name),
+        None => (None, path),
+    };
+    let id = ModuleId(u32::try_from(modules.len()).unwrap());
+    modules.push(Module {
+        id,
         crate_id: CrateId(0),
-        parent: (id > 0).then_some(ModuleId(0)),
+        parent,
         name: name.to_owned(),
-        canonical_path: if id == 0 {
-            "k".to_owned()
-        } else {
-            format!("k::{name}")
-        },
-        depth: u32::from(id > 0),
+        canonical_path: path.to_owned(),
+        depth: parent.map_or(0, |parent| modules[parent.index()].depth + 1),
         visibility: Visibility::Private,
         kind: ModuleKind::Mod,
-    };
-    let mut modules = vec![module(0, "k")];
+    });
+    id
+}
+
+/// Builds a crate `k` from `(module, item, visibility)` declarations and
+/// `(from, to, kind)` references between `module::item` paths.
+fn graph(items: &[(&str, &str, Visibility)], references: &[(&str, &str, RefKind)]) -> CrateGraph {
+    let mut modules = Vec::new();
+    module_at(&mut modules, "k");
     let mut declared: Vec<Item> = Vec::new();
     for (owner, name, visibility) in items {
-        let owning_module = match modules.iter().find(|module| module.name == *owner) {
-            Some(module) => module.id,
-            None => {
-                modules.push(module(modules.len(), owner));
-                modules[modules.len() - 1].id
-            }
-        };
+        let owning_module = module_at(&mut modules, &format!("k::{owner}"));
         declared.push(Item {
             id: ItemId(u32::try_from(declared.len()).unwrap()),
             canonical_path: format!("k::{owner}::{name}"),
@@ -100,7 +103,7 @@ fn run(base: &CrateGraph, head: &CrateGraph) -> Comparison {
     compare(base, head, &RefKindWeights::default()).expect("comparison")
 }
 
-/// The module names around each new cycle.
+/// The module paths around each new cycle.
 fn cycles(base: &CrateGraph, head: &CrateGraph) -> Vec<Vec<String>> {
     run(base, head)
         .new_cycles
@@ -109,7 +112,7 @@ fn cycles(base: &CrateGraph, head: &CrateGraph) -> Vec<Vec<String>> {
             cycle
                 .modules
                 .iter()
-                .map(|&module| head.module(module).name.clone())
+                .map(|&module| head.module(module).canonical_path.replacen("k::", "", 1))
                 .collect()
         })
         .collect()
@@ -248,6 +251,54 @@ fn the_reported_reference_is_the_one_that_makes_the_dependency() {
     assert_eq!(found.len(), 1);
     assert_eq!(head.item(found[0].to).canonical_path, "k::a::f");
     assert_eq!(found[0].kind, RefKind::Signature);
+}
+
+#[test]
+fn a_module_and_its_submodules_form_no_cycle() {
+    let names = ["a", "a::x", "a::x::deep"];
+    let head = modules(
+        &names,
+        &[
+            ("a", "a::x"),
+            ("a::x", "a"),
+            ("a", "a::x::deep"),
+            ("a::x::deep", "a"),
+        ],
+    );
+    assert!(cycles(&modules(&names, &[]), &head).is_empty());
+}
+
+#[test]
+fn submodules_of_one_module_form_a_cycle() {
+    let names = ["a::x", "a::y"];
+    let base = modules(&names, &[("a::x", "a::y")]);
+    let head = modules(&names, &[("a::x", "a::y"), ("a::y", "a::x")]);
+    assert_eq!(cycles(&base, &head), [["a::y", "a::x"]]);
+}
+
+#[test]
+fn a_cycle_spread_over_submodules_is_reported_between_their_parents() {
+    let names = ["a::w", "a::x::deep", "b::y", "b::z"];
+    let forward = ("a::x::deep", "b::y");
+    let base = modules(&names, &[forward]);
+    let head = modules(&names, &[forward, ("b::z", "a::w")]);
+    let found = run(&base, &head).new_cycles;
+    assert_eq!(cycles(&base, &head), [["b", "a"]]);
+    assert_eq!(head.item(found[0].from).canonical_path, "k::b::z::f");
+    assert_eq!(head.item(found[0].to).canonical_path, "k::a::w::f");
+}
+
+#[test]
+fn a_renamed_parent_without_items_keeps_its_cycle() {
+    let base = modules(
+        &["old::x", "b::y"],
+        &[("old::x", "b::y"), ("b::y", "old::x")],
+    );
+    let head = modules(
+        &["new::x", "b::y"],
+        &[("new::x", "b::y"), ("b::y", "new::x")],
+    );
+    assert!(cycles(&base, &head).is_empty());
 }
 
 #[test]
