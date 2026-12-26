@@ -95,7 +95,7 @@ pub fn encapsulation(ir: &CrateGraph) -> EncapsulationReport {
 }
 
 /// Finds items whose declared visibility exceeds what their consumers require.
-fn over_exposed(ir: &CrateGraph) -> Vec<OverExposure> {
+pub(crate) fn over_exposed(ir: &CrateGraph) -> Vec<OverExposure> {
     // Consumer sets: for each item, the items that reference it.
     let mut consumers: Vec<Vec<ItemId>> = vec![Vec::new(); ir.items.len()];
     for edge in &ir.edges {

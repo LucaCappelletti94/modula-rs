@@ -58,6 +58,21 @@ impl TangleReport {
     }
 }
 
+/// The strongly connected components with more than one module, as node indices
+/// of `agg`.
+pub(crate) fn strongly_connected(agg: &ModuleAggregation) -> Result<Vec<Vec<usize>>, GraphError> {
+    let graph: SquareCSR2D<CSR2D<usize, usize, usize>> = DiEdgesBuilder::default()
+        .expected_number_of_edges(agg.inter.len())
+        .expected_shape(agg.len())
+        .edges(agg.inter.keys().copied())
+        .build()
+        .map_err(|e| GraphError::Build(format!("{e:?}")))?;
+    Ok(graph
+        .tarjan()
+        .filter(|component| component.len() > 1)
+        .collect())
+}
+
 /// Detects tangles in the module dependency graph.
 ///
 /// # Errors
@@ -68,19 +83,8 @@ pub fn tangles(agg: &ModuleAggregation) -> Result<TangleReport, GraphError> {
         return Ok(TangleReport::empty());
     }
 
-    let arcs: Vec<(usize, usize)> = agg.inter.keys().copied().collect();
-    let graph: SquareCSR2D<CSR2D<usize, usize, usize>> = DiEdgesBuilder::default()
-        .expected_number_of_edges(arcs.len())
-        .expected_shape(n)
-        .edges(arcs.iter().copied())
-        .build()
-        .map_err(|e| GraphError::Build(format!("{e:?}")))?;
-
-    // Non-trivial strongly connected components, kept as a raw diagnostic.
-    let components: Vec<Vec<usize>> = graph
-        .tarjan()
-        .filter(|component| component.len() > 1)
-        .collect();
+    // Kept as a raw diagnostic.
+    let components = strongly_connected(agg)?;
     let sccs: Vec<Vec<ModuleId>> = components
         .iter()
         .map(|component| component.iter().map(|&node| agg.nodes[node]).collect())
@@ -93,8 +97,9 @@ pub fn tangles(agg: &ModuleAggregation) -> Result<TangleReport, GraphError> {
     let mut cyclomatic_number = 0;
     for component in &components {
         let members: HashSet<usize> = component.iter().copied().collect();
-        let edges = arcs
-            .iter()
+        let edges = agg
+            .inter
+            .keys()
             .filter(|(src, dst)| members.contains(src) && members.contains(dst))
             .count();
         cyclomatic_number += edges + 1 - component.len();
