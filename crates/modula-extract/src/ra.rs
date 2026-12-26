@@ -225,7 +225,7 @@ struct Builder<'db> {
     /// For each associated item or enum variant, the [`ItemId`] of the type it
     /// belongs to. Drives the per-type containers added by
     /// [`add_type_containers`](Self::add_type_containers).
-    assoc_owner: HashMap<ItemId, ItemId>,
+    assoc_owner: BTreeMap<ItemId, ItemId>,
     /// Edge multiplicities, keyed by `(from, to, kind)`.
     edges: BTreeMap<(ItemId, ItemId, RefKind), u32>,
     /// Where items and edges are written.
@@ -246,7 +246,7 @@ impl<'db> Builder<'db> {
             functions: Vec::new(),
             value_bodies: Vec::new(),
             reexports: Vec::new(),
-            assoc_owner: HashMap::new(),
+            assoc_owner: BTreeMap::new(),
             edges: BTreeMap::new(),
             ranges: Ranges::default(),
         }
@@ -446,66 +446,28 @@ impl<'db> Builder<'db> {
         }
     }
 
-    /// Inserts a synthetic per-type container module beneath each type's `mod`
-    /// and re-points the type item plus all its associated items into it, so a
-    /// type and its methods form a cohesion cluster (the "type level"). This
-    /// gives even single-`mod` crates a non-trivial partition.
+    /// Moves each type and its associated items into synthetic containers, one
+    /// beneath every `mod` that holds the type or an impl of it, so a type and
+    /// its methods cluster without leaving the module they are written in.
     fn add_type_containers(&mut self) {
-        // Every struct/enum/union/trait gets a container.
-        let type_items: Vec<ItemId> = self
-            .items
-            .iter()
-            .filter(|i| {
-                matches!(
-                    i.kind,
-                    ItemKind::Struct | ItemKind::Enum | ItemKind::Union | ItemKind::Trait
-                )
-            })
-            .map(|i| i.id)
-            .collect();
-
-        let mut container_of: HashMap<ItemId, ModuleId> = HashMap::new();
-        for t_id in type_items {
-            let (parent, canonical_path, crate_id, visibility) = {
-                let t = &self.items[t_id.index()];
-                (
-                    t.owning_module,
-                    t.canonical_path.clone(),
-                    t.crate_id,
-                    t.visibility.clone(),
-                )
-            };
-            let depth = self.modules[parent.index()].depth + 1;
-            let name = canonical_path
-                .rsplit("::")
-                .next()
-                .unwrap_or(&canonical_path)
-                .to_owned();
-            let container_id = ModuleId(self.modules.len() as u32);
-            self.modules.push(IrModule {
-                id: container_id,
-                crate_id,
-                parent: Some(parent),
-                name,
-                canonical_path,
-                depth,
-                visibility,
-                kind: ModuleKind::Type,
-            });
-            // The type itself clusters with its own methods.
-            self.items[t_id.index()].owning_module = container_id;
-            container_of.insert(t_id, container_id);
+        let mut containers: HashMap<(ItemId, ModuleId), ModuleId> = HashMap::new();
+        for item in &mut self.items {
+            if matches!(
+                item.kind,
+                ItemKind::Struct | ItemKind::Enum | ItemKind::Union | ItemKind::Trait
+            ) {
+                let module = item.owning_module;
+                let container = push_type_container(&mut self.modules, item, module);
+                containers.insert((item.id, module), container);
+                item.owning_module = container;
+            }
         }
-
-        // Re-point each associated item into its type's container (collect first
-        // so the mutable item writes do not overlap the `assoc_owner` borrow).
-        let reparents: Vec<(ItemId, ModuleId)> = self
-            .assoc_owner
-            .iter()
-            .filter_map(|(&assoc, &ty)| container_of.get(&ty).map(|&c| (assoc, c)))
-            .collect();
-        for (assoc_id, container_id) in reparents {
-            self.items[assoc_id.index()].owning_module = container_id;
+        for (&assoc, &owner) in &self.assoc_owner {
+            let module = self.items[assoc.index()].owning_module;
+            let container = *containers.entry((owner, module)).or_insert_with(|| {
+                push_type_container(&mut self.modules, &self.items[owner.index()], module)
+            });
+            self.items[assoc.index()].owning_module = container;
         }
     }
 
@@ -1015,8 +977,42 @@ impl<'db> Builder<'db> {
             .map(|(_, item)| item)
             .collect();
         graph.compute_public_api_with_reexports(&public_reexports);
+        // A method is as reachable as its type, whatever module holds the impl.
+        for (assoc, owner) in self.assoc_owner {
+            let public = graph.item(owner).reachable_pub_api;
+            let item = &mut graph.items[assoc.index()];
+            item.reachable_pub_api = public && item.visibility == Visibility::Public;
+        }
         graph
     }
+}
+
+/// Adds the container of the type `item` beneath `parent`.
+fn push_type_container(modules: &mut Vec<IrModule>, item: &Item, parent: ModuleId) -> ModuleId {
+    let id = ModuleId(modules.len() as u32);
+    let name = item
+        .canonical_path
+        .rsplit("::")
+        .next()
+        .unwrap_or(&item.canonical_path)
+        .to_owned();
+    let IrModule {
+        canonical_path,
+        depth,
+        ..
+    } = &modules[parent.index()];
+    let container = IrModule {
+        id,
+        crate_id: item.crate_id,
+        parent: Some(parent),
+        canonical_path: format!("{canonical_path}::{name}"),
+        name,
+        depth: depth + 1,
+        visibility: item.visibility.clone(),
+        kind: ModuleKind::Type,
+    };
+    modules.push(container);
+    id
 }
 
 /// Where a definition is declared.
