@@ -77,6 +77,8 @@ pub struct ExtractOptions {
     pub member: Option<String>,
     /// Analyze every package or member of a multi-package project.
     pub all_members: bool,
+    /// Where build artifacts go, never shared by two checkouts at the same time.
+    pub build_dir: Option<PathBuf>,
 }
 
 /// A request to extract IR from a project on disk.

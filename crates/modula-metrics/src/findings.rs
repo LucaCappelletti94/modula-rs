@@ -247,8 +247,9 @@ pub fn agent_prompt(result: &AnalysisResult, actions: &[Finding]) -> String {
     s
 }
 
-/// Renders a visibility as the Rust syntax a user would write.
-fn vis_str(v: &Visibility) -> String {
+/// Renders a visibility as the Rust syntax a user would write, or `private`.
+#[must_use]
+pub fn vis_str(v: &Visibility) -> String {
     match v {
         Visibility::Public => "pub".to_owned(),
         Visibility::Crate => "pub(crate)".to_owned(),
