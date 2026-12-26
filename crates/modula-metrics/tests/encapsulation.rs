@@ -4,7 +4,7 @@
 
 use modula_ir::{
     Crate, CrateGraph, CrateId, Edge, Item, ItemId, ItemKind, Module, ModuleId, ModuleKind,
-    RefKind, SCHEMA_VERSION, Visibility,
+    Reexport, RefKind, SCHEMA_VERSION, Visibility,
 };
 use modula_metrics::encapsulation::encapsulation;
 
@@ -67,6 +67,7 @@ fn build(modules: &[ModuleSpec], items: &[ItemSpec], edges: &[(usize, usize)]) -
         modules,
         items,
         edges,
+        reexports: Vec::new(),
     }
 }
 
@@ -230,4 +231,36 @@ fn an_item_a_visible_interface_names_is_not_flagged() {
         let over_exposed = encapsulation(&ir).over_exposed;
         assert_eq!(!over_exposed.is_empty(), flagged, "{kind:?}");
     }
+}
+
+#[test]
+fn a_named_reexport_keeps_its_item_as_visible_as_the_use() {
+    // `k::a::b` holds an item that only `k::a` uses.
+    let modules = [
+        ("k", None, 0),
+        ("k::a", Some(0), 1),
+        ("k::a::b", Some(1), 2),
+    ];
+    let items = [
+        ("k::a::b::used", 2, Visibility::Public),
+        ("k::a::user", 1, Visibility::Private),
+    ];
+    let required = |visible_in: &[Option<u32>]| {
+        let mut ir = build(&modules, &items, &[(1, 0)]);
+        ir.reexports = visible_in
+            .iter()
+            .map(|module| Reexport {
+                item: ItemId(0),
+                visible_in: module.map(ModuleId),
+            })
+            .collect();
+        let over_exposed = encapsulation(&ir).over_exposed;
+        over_exposed.first().map(|found| found.required.clone())
+    };
+
+    assert_eq!(required(&[]), Some(Visibility::Super));
+    assert_eq!(required(&[Some(1)]), Some(Visibility::Super));
+    assert_eq!(required(&[Some(0)]), Some(Visibility::Crate));
+    assert_eq!(required(&[Some(0), Some(1)]), Some(Visibility::Crate));
+    assert_eq!(required(&[None]), None);
 }

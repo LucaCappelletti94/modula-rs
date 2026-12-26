@@ -18,3 +18,12 @@ pub use private::Renamed as PublicName;
 // Negative cases: neither makes its target public API.
 pub(crate) use private::OnlyCrate;
 use private::OnlyPrivate;
+
+mod outer {
+    mod inner {
+        pub(super) use crate::private::OnlySuper;
+        mod deepest {
+            pub(in crate::outer) use crate::private::OnlyPath;
+        }
+    }
+}

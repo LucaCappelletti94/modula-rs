@@ -28,7 +28,7 @@ pub use container::{
     CONTAINER_MAGIC, Codec, Compression, ContainerError, FORMAT_VERSION, decode_compact,
     encode_compact, read_container, wrap_container,
 };
-pub use edge::{Edge, RefKind};
+pub use edge::{Edge, Reexport, RefKind};
 pub use ids::{CrateId, ItemId, ModuleId};
 pub use item::{Item, ItemKind};
 pub use krate::Crate;
@@ -42,7 +42,7 @@ use serde::{Deserialize, Serialize};
 
 /// The IR schema version. Bumped when the shape of [`CrateGraph`] changes so
 /// that stale caches and snapshots self-invalidate.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// The complete extracted representation of a workspace.
 ///
@@ -66,6 +66,8 @@ pub struct CrateGraph {
     pub items: Vec<Item>,
     /// All directed dependency edges, one per `(from, to, kind)` triple.
     pub edges: Vec<Edge>,
+    /// The named re-exports that are visible outside their own module.
+    pub reexports: Vec<Reexport>,
 }
 
 impl CrateGraph {
@@ -305,6 +307,7 @@ mod tests {
                 item(3, 3, Visibility::Public),
             ],
             edges: Vec::new(),
+            reexports: Vec::new(),
         }
     }
 
@@ -451,6 +454,7 @@ mod tests {
                 item(2, 1, Visibility::Public),
             ],
             edges: Vec::new(),
+            reexports: Vec::new(),
         }
     }
 

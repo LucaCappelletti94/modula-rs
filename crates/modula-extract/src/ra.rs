@@ -10,7 +10,7 @@
 //! References that resolve outside the local crates are dropped (their targets
 //! are not in the item set), which keeps the graph internal to the workspace.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use ra_ap_hir::{
@@ -30,7 +30,7 @@ use ra_ap_vfs::Vfs;
 
 use modula_ir::{
     Crate as IrCrate, CrateGraph, CrateId, Edge, Item, ItemId, ItemKind, Module as IrModule,
-    ModuleId, ModuleKind, RefKind, SCHEMA_VERSION, Visibility,
+    ModuleId, ModuleKind, Reexport, RefKind, SCHEMA_VERSION, Visibility,
 };
 
 use std::path::{Path, PathBuf};
@@ -201,6 +201,16 @@ impl RaExtractor {
     }
 }
 
+/// Where a `use` declaration is written and how far it is visible.
+struct UseSite<'a> {
+    module: Module,
+    module_id: ModuleId,
+    scope: &'a HashMap<String, ModuleDef>,
+    edition: Edition,
+    /// The module within which the `use` is visible, `None` for a plain `pub`.
+    visible_in: Option<ModuleId>,
+}
+
 /// Accumulates the IR while walking the rust-analyzer HIR.
 struct Builder<'db> {
     db: &'db RootDatabase,
@@ -222,6 +232,8 @@ struct Builder<'db> {
     /// `pub use` re-exports: `(re-exporting module, target item)`, including
     /// nested and glob re-exports.
     reexports: Vec<(ModuleId, ItemId)>,
+    /// The re-exports the graph records, see [`Reexport`].
+    named_reexports: BTreeSet<Reexport>,
     /// For each associated item or enum variant, the [`ItemId`] of the type it
     /// belongs to. Drives the per-type containers added by
     /// [`add_type_containers`](Self::add_type_containers).
@@ -246,6 +258,7 @@ impl<'db> Builder<'db> {
             functions: Vec::new(),
             value_bodies: Vec::new(),
             reexports: Vec::new(),
+            named_reexports: BTreeSet::new(),
             assoc_owner: BTreeMap::new(),
             edges: BTreeMap::new(),
             ranges: Ranges::default(),
@@ -611,9 +624,8 @@ impl<'db> Builder<'db> {
         }
     }
 
-    /// Records `pub use` re-exports as `(re-exporting module, target item)`,
-    /// handling simple (`pub use a::B`), nested (`pub use a::{B, C}`), and glob
-    /// (`pub use a::*`) re-exports.
+    /// Records the re-exports of every module, handling simple (`pub use a::B`),
+    /// nested (`pub use a::{B, C}`), and glob (`pub use a::*`) ones.
     fn collect_reexports(&mut self) {
         let modules: Vec<(Module, ModuleId)> =
             self.module_ids.iter().map(|(m, id)| (*m, *id)).collect();
@@ -621,16 +633,34 @@ impl<'db> Builder<'db> {
             let edition = module.krate(self.db).edition(self.db);
             let scope = self.scope_map(module, edition);
             for use_item in module_use_items(self.db, module) {
-                // Only plain `pub use` (not pub(crate)/pub(super)) re-exports
-                // contribute to the public API.
-                let is_pub = use_item
-                    .visibility()
-                    .is_some_and(|v| v.visibility_inner().is_none());
-                if !is_pub {
+                let Some(visibility) = use_item.visibility() else {
+                    continue;
+                };
+                let kind = visibility.kind();
+                let is_pub = matches!(kind, ast::VisibilityKind::Pub);
+                let within = match kind {
+                    ast::VisibilityKind::PubCrate => {
+                        Some(module.krate(self.db).root_module(self.db))
+                    }
+                    ast::VisibilityKind::PubSuper => module.parent(self.db),
+                    ast::VisibilityKind::In(path) => {
+                        self.resolve_module_path(module, &scope, edition, &path_segments(path))
+                    }
+                    ast::VisibilityKind::Pub | ast::VisibilityKind::PubSelf => None,
+                };
+                let visible_in = within.and_then(|it| self.module_ids.get(&it).copied());
+                if visible_in.is_none() && !is_pub {
                     continue;
                 }
+                let site = UseSite {
+                    module,
+                    module_id,
+                    scope: &scope,
+                    edition,
+                    visible_in,
+                };
                 if let Some(tree) = use_item.use_tree() {
-                    self.collect_use_tree(module, module_id, &scope, edition, &tree, &[]);
+                    self.collect_use_tree(&site, &tree, &[]);
                 }
             }
         }
@@ -638,30 +668,27 @@ impl<'db> Builder<'db> {
 
     /// Recursively walks a use tree, recording each re-exported local item.
     /// `prefix` is the path accumulated from enclosing nested trees.
-    fn collect_use_tree(
-        &mut self,
-        module: Module,
-        module_id: ModuleId,
-        scope: &HashMap<String, ModuleDef>,
-        edition: Edition,
-        tree: &ast::UseTree,
-        prefix: &[String],
-    ) {
+    fn collect_use_tree(&mut self, site: &UseSite<'_>, tree: &ast::UseTree, prefix: &[String]) {
         let mut full = prefix.to_vec();
         full.extend(tree.path().map(path_segments).unwrap_or_default());
 
         if let Some(list) = tree.use_tree_list() {
             for subtree in list.use_trees() {
-                self.collect_use_tree(module, module_id, scope, edition, &subtree, &full);
+                self.collect_use_tree(site, &subtree, &full);
             }
         } else if tree.star_token().is_some() {
+            if site.visible_in.is_some() {
+                return;
+            }
             // `pub use prefix::*`: re-export the public items of `prefix`. Use the
             // target's fully resolved scope (not just its declarations) so the
             // glob follows `prefix`'s own re-exports, including chains through
             // further globs. Items the target only re-exports privately keep a
             // non-public original visibility and are filtered out; untracked
             // (external/std) items are dropped by the `item_ids` lookup.
-            if let Some(target) = self.resolve_module_path(module, scope, edition, &full) {
+            if let Some(target) =
+                self.resolve_module_path(site.module, site.scope, site.edition, &full)
+            {
                 for (_name, scope_def) in target.scope(self.db, None) {
                     let ScopeDef::ModuleDef(def) = scope_def else {
                         continue;
@@ -669,7 +696,7 @@ impl<'db> Builder<'db> {
                     if matches!(def.visibility(self.db), hir::Visibility::Public)
                         && let Some(&to) = self.item_ids.get(&def)
                     {
-                        self.reexports.push((module_id, to));
+                        self.reexports.push((site.module_id, to));
                     }
                 }
             }
@@ -682,10 +709,16 @@ impl<'db> Builder<'db> {
                 .map(|n| n.text().to_string())
                 .or_else(|| full.last().cloned());
             if let Some(name) = name
-                && let Some(def) = scope.get(&name)
+                && let Some(def) = site.scope.get(&name)
                 && let Some(&to) = self.item_ids.get(def)
             {
-                self.reexports.push((module_id, to));
+                self.named_reexports.insert(Reexport {
+                    item: to,
+                    visible_in: site.visible_in,
+                });
+                if site.visible_in.is_none() {
+                    self.reexports.push((site.module_id, to));
+                }
             }
         }
     }
@@ -980,6 +1013,7 @@ impl<'db> Builder<'db> {
             modules: self.modules,
             items: self.items,
             edges,
+            reexports: self.named_reexports.into_iter().collect(),
         };
         // A `pub use` only exposes its target if the re-exporting module is
         // itself publicly reachable.

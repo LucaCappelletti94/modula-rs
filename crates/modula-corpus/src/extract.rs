@@ -607,6 +607,7 @@ mod tests {
             }],
             items,
             edges,
+            reexports: Vec::new(),
         }
     }
 

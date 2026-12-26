@@ -554,6 +554,40 @@ fn pub_use_reexport_marks_item_as_public_api() {
 
 #[test]
 #[ignore = "loads a cargo workspace via rust-analyzer; run with --include-ignored"]
+fn a_named_reexport_records_where_it_is_visible() {
+    let graph = RaExtractor
+        .extract(&opts("reexport"))
+        .expect("extraction succeeds")
+        .graph;
+    let mut visible: Vec<(&str, Option<&str>)> = graph
+        .reexports
+        .iter()
+        .map(|reexport| {
+            let module = reexport.visible_in.map(|id| graph.module(id));
+            (
+                graph.item(reexport.item).canonical_path.as_str(),
+                module.map(|module| module.canonical_path.as_str()),
+            )
+        })
+        .collect();
+    visible.sort_unstable();
+
+    assert_eq!(
+        visible,
+        [
+            ("reexport::private::Hidden", None),
+            ("reexport::private::Nested1", None),
+            ("reexport::private::Nested2", None),
+            ("reexport::private::OnlyCrate", Some("reexport")),
+            ("reexport::private::OnlyPath", Some("reexport::outer")),
+            ("reexport::private::OnlySuper", Some("reexport::outer")),
+            ("reexport::private::Renamed", None),
+        ]
+    );
+}
+
+#[test]
+#[ignore = "loads a cargo workspace via rust-analyzer; run with --include-ignored"]
 fn a_type_named_by_a_public_signature_exposes_its_methods() {
     let graph = RaExtractor
         .extract(&opts("interface"))
