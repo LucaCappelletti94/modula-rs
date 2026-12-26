@@ -234,6 +234,16 @@ fn an_item_a_visible_interface_names_is_not_flagged() {
 }
 
 #[test]
+fn a_type_alias_may_be_narrower_than_the_interface_naming_it() {
+    let mut ir = target_and_user(Visibility::Public, &[(1, 0)]);
+    ir.edges[0].kind = RefKind::Signature;
+    ir.items[0].kind = ItemKind::TypeAlias;
+    let over_exposed = encapsulation(&ir).over_exposed;
+    assert_eq!(over_exposed.len(), 1);
+    assert_eq!(over_exposed[0].required, Visibility::Private);
+}
+
+#[test]
 fn a_named_reexport_keeps_its_item_as_visible_as_the_use() {
     // `k::a::b` holds an item that only `k::a` uses.
     let modules = [

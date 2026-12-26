@@ -153,8 +153,9 @@ pub(crate) fn over_exposed(ir: &CrateGraph) -> Vec<OverExposure> {
 /// over-exposure must be expressible as actual `pub`/`pub(crate)`/`pub(super)`.
 ///
 /// An item named in a signature or a bound also needs the visibility of that
-/// declaration, or a private type ends up in a wider interface. The
-/// [`VisibilityNeed`]s of the item count as well.
+/// declaration, or a private type ends up in a wider interface. The compiler
+/// looks through a type alias, so an alias does not. The [`VisibilityNeed`]s of
+/// the item count as well.
 fn required_visibility(
     ir: &CrateGraph,
     item: ItemId,
@@ -163,6 +164,7 @@ fn required_visibility(
 ) -> Visibility {
     let owner = ir.real_module(ir.item(item).owning_module);
     let krate = ir.item(item).crate_id;
+    let is_alias = ir.item(item).kind == ItemKind::TypeAlias;
     let mut required = Visibility::Private;
     for &(consumer, kind) in consumers {
         let consumer = ir.item(consumer);
@@ -176,7 +178,8 @@ fn required_visibility(
         if needed.restrictiveness() > required.restrictiveness() {
             required = needed;
         }
-        if matches!(kind, RefKind::Signature | RefKind::TraitBound)
+        if !is_alias
+            && matches!(kind, RefKind::Signature | RefKind::TraitBound)
             && consumer.visibility.restrictiveness() > required.restrictiveness()
         {
             required = consumer.visibility.clone();

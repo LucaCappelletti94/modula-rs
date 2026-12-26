@@ -452,6 +452,50 @@ fn trait_bounds_produce_bound_edges() {
 
 #[test]
 #[ignore = "loads a cargo workspace via rust-analyzer; run with --include-ignored"]
+fn every_item_a_declaration_names_produces_an_edge() {
+    let graph = RaExtractor
+        .extract(&opts("bounds"))
+        .expect("extraction succeeds")
+        .graph;
+
+    for (from, to, kind) in [
+        ("Holder::Held", "LocalTrait", RefKind::TraitBound),
+        ("projected", "Super", RefKind::TraitBound),
+        ("Qualified", "Holder", RefKind::TraitBound),
+        ("Aliased", "names::Name", RefKind::Signature),
+    ] {
+        assert!(
+            has_edge(
+                &graph,
+                &format!("bounds::{from}"),
+                &format!("bounds::{to}"),
+                kind
+            ),
+            "missing {from} -> {to}"
+        );
+    }
+    assert!(
+        !has_edge(
+            &graph,
+            "bounds::Aliased",
+            "bounds::names",
+            RefKind::Signature
+        ),
+        "a path qualifier is not a reference to its module"
+    );
+    let bound = graph
+        .edges
+        .iter()
+        .find(|edge| {
+            edge.kind == RefKind::TraitBound
+                && graph.items[edge.from.index()].canonical_path == "bounds::S"
+        })
+        .expect("S -> LocalTrait edge");
+    assert_eq!(bound.weight, 1, "a bound found twice counts once");
+}
+
+#[test]
+#[ignore = "loads a cargo workspace via rust-analyzer; run with --include-ignored"]
 fn use_imports_produce_import_edges_from_module_nodes() {
     use modula_ir::ItemKind;
 
