@@ -194,6 +194,19 @@ fn a_project_the_change_introduces_has_an_empty_base() {
 }
 
 #[test]
+#[ignore = "runs the full extractor; needs a toolchain"]
+fn a_directory_without_a_manifest_is_an_empty_base() {
+    let directory = repository();
+    let root = directory.path();
+    write(root, "demo/README.md", "Soon a crate.\n");
+    git(root, &["add", "demo/README.md"]);
+    git(root, &["commit", "-q", "-m", "readme"]);
+    let output = modula(root, &["--base", "main", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(report(&output)["base"]["score"], serde_json::Value::Null);
+}
+
+#[test]
 fn an_unknown_revision_is_an_error() {
     let directory = repository();
     let root = directory.path();

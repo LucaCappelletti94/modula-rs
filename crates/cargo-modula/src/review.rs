@@ -183,7 +183,7 @@ fn target_directory(project: &Path) -> Option<PathBuf> {
 
 /// Extracts the project at the base, empty when the change introduces it.
 fn extract_base(args: &Args, path: &Path, build_dir: Option<&Path>) -> anyhow::Result<Extraction> {
-    if !path.exists() {
+    if !path.is_file() && !path.join("Cargo.toml").is_file() {
         return Ok(absent());
     }
     match extract(args, path, build_dir) {
