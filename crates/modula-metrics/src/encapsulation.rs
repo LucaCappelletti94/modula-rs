@@ -15,7 +15,7 @@
 
 use std::collections::HashSet;
 
-use modula_ir::{CrateGraph, ItemId, ItemKind, ModuleId, Reexport, RefKind, Visibility};
+use modula_ir::{CrateGraph, ItemId, ItemKind, ModuleId, RefKind, Visibility, VisibilityNeed};
 use serde::Serialize;
 
 /// An item exposed more widely than its use-set requires.
@@ -102,9 +102,9 @@ pub(crate) fn over_exposed(ir: &CrateGraph) -> Vec<OverExposure> {
     for edge in &ir.edges {
         consumers[edge.to.index()].push((edge.from, edge.kind));
     }
-    let mut reexports: Vec<Vec<&Reexport>> = vec![Vec::new(); ir.items.len()];
-    for reexport in &ir.reexports {
-        reexports[reexport.item.index()].push(reexport);
+    let mut visibility_needs: Vec<Vec<&VisibilityNeed>> = vec![Vec::new(); ir.items.len()];
+    for need in &ir.visibility_needs {
+        visibility_needs[need.item.index()].push(need);
     }
 
     let mut result = Vec::new();
@@ -131,7 +131,8 @@ pub(crate) fn over_exposed(ir: &CrateGraph) -> Vec<OverExposure> {
             // Without a user the graph cannot tell what the item needs.
             continue;
         }
-        let required = required_visibility(ir, item.id, consumers, &reexports[item.id.index()]);
+        let required =
+            required_visibility(ir, item.id, consumers, &visibility_needs[item.id.index()]);
         if item.visibility.restrictiveness() > required.restrictiveness() {
             result.push(OverExposure {
                 item: item.id,
@@ -152,13 +153,13 @@ pub(crate) fn over_exposed(ir: &CrateGraph) -> Vec<OverExposure> {
 /// over-exposure must be expressible as actual `pub`/`pub(crate)`/`pub(super)`.
 ///
 /// An item named in a signature or a bound also needs the visibility of that
-/// declaration, or a private type ends up in a wider interface. An item
-/// re-exported by name must be visible wherever the `use` is.
+/// declaration, or a private type ends up in a wider interface. The
+/// [`VisibilityNeed`]s of the item count as well.
 fn required_visibility(
     ir: &CrateGraph,
     item: ItemId,
     consumers: &[(ItemId, RefKind)],
-    reexports: &[&Reexport],
+    visibility_needs: &[&VisibilityNeed],
 ) -> Visibility {
     let owner = ir.real_module(ir.item(item).owning_module);
     let krate = ir.item(item).crate_id;
@@ -181,8 +182,8 @@ fn required_visibility(
             required = consumer.visibility.clone();
         }
     }
-    for reexport in reexports {
-        let needed = reexport.visible_in.map_or(Visibility::Public, |module| {
+    for need in visibility_needs {
+        let needed = need.visible_in.map_or(Visibility::Public, |module| {
             needed_visibility(ir, owner, krate, module, ir.module(module).crate_id)
         });
         if needed.restrictiveness() > required.restrictiveness() {
@@ -302,7 +303,7 @@ mod tests {
             modules,
             items: Vec::new(),
             edges: Vec::new(),
-            reexports: Vec::new(),
+            visibility_needs: Vec::new(),
         }
     }
 
@@ -370,7 +371,7 @@ mod tests {
                 kind: RefKind::Body,
                 weight: 1,
             }],
-            reexports: Vec::new(),
+            visibility_needs: Vec::new(),
         }
     }
 

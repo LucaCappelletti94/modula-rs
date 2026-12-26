@@ -30,8 +30,8 @@ use std::io::Read;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Crate, CrateGraph, CrateId, Edge, Item, ItemKind, Module, ModuleId, ModuleKind, Reexport,
-    Visibility,
+    Crate, CrateGraph, CrateId, Edge, Item, ItemKind, Module, ModuleId, ModuleKind, Visibility,
+    VisibilityNeed,
 };
 
 /// Magic bytes that mark a binary IR container.
@@ -116,20 +116,20 @@ impl TryFrom<u8> for Compression {
 /// [`wrap_container`]; tests and uncompressed writers can wrap it directly.
 pub fn encode_compact(graph: &CrateGraph) -> Result<Vec<u8>, ContainerError> {
     let payload = postcard::to_allocvec(&CompactGraph::from_graph(graph))?;
-    Ok(postcard::to_extend(&graph.reexports, payload)?)
+    Ok(postcard::to_extend(&graph.visibility_needs, payload)?)
 }
 
 /// Decodes a compact postcard payload (no header) back into a graph,
 /// reconstructing the derived module and item paths and module depths.
 pub fn decode_compact(payload: &[u8]) -> Result<CrateGraph, ContainerError> {
     let (compact, rest) = postcard::take_from_bytes::<CompactGraph>(payload)?;
-    // A payload written before re-exports were recorded ends here.
-    let reexports = if rest.is_empty() {
+    // A payload written before visibility needs were recorded ends here.
+    let visibility_needs = if rest.is_empty() {
         Vec::new()
     } else {
         postcard::from_bytes(rest)?
     };
-    Ok(compact.into_graph(reexports))
+    Ok(compact.into_graph(visibility_needs))
 }
 
 /// Prepends the container header to an already-encoded (and, for
@@ -294,7 +294,7 @@ impl CompactGraph {
         }
     }
 
-    fn into_graph(self, reexports: Vec<Reexport>) -> CrateGraph {
+    fn into_graph(self, visibility_needs: Vec<VisibilityNeed>) -> CrateGraph {
         let (modules, items) = {
             let by_id: HashMap<ModuleId, &CompactModule> =
                 self.modules.iter().map(|m| (m.id, m)).collect();
@@ -352,7 +352,7 @@ impl CompactGraph {
             modules,
             items,
             edges: self.edges,
-            reexports,
+            visibility_needs,
         }
     }
 }
@@ -523,12 +523,12 @@ mod tests {
                     weight: 1,
                 },
             ],
-            reexports: vec![
-                Reexport {
+            visibility_needs: vec![
+                VisibilityNeed {
                     item: ItemId(0),
                     visible_in: None,
                 },
-                Reexport {
+                VisibilityNeed {
                     item: ItemId(1),
                     visible_in: Some(ModuleId(1)),
                 },
@@ -537,10 +537,10 @@ mod tests {
     }
 
     #[test]
-    fn a_payload_without_reexports_still_decodes() {
+    fn a_payload_without_visibility_needs_still_decodes() {
         let mut g = graph();
         let payload = postcard::to_allocvec(&CompactGraph::from_graph(&g)).unwrap();
-        g.reexports.clear();
+        g.visibility_needs.clear();
         assert_eq!(decode_compact(&payload).unwrap(), g);
     }
 

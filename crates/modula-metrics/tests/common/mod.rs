@@ -78,7 +78,7 @@ pub fn two_module_graph(n: usize, module_of: &[usize], edges: &[(usize, usize)])
         modules,
         items,
         edges,
-        reexports: Vec::new(),
+        visibility_needs: Vec::new(),
     }
 }
 

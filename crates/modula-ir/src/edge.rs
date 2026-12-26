@@ -40,15 +40,16 @@ pub struct Edge {
     pub weight: u32,
 }
 
-/// An item re-exported by name through a `use` with a visibility of its own.
+/// How visible an item must stay for a reason no edge shows.
 ///
 /// The compiler rejects a named re-export wider than its item, so the item must
 /// stay visible at least as far as the `use`. A glob skips such an item instead
-/// and is not recorded.
+/// and is not recorded. Unit tests are not part of the graph either, so an item
+/// they use must stay visible in the module that holds them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Reexport {
-    /// The re-exported item.
+pub struct VisibilityNeed {
+    /// The item.
     pub item: ItemId,
-    /// The module within which the `use` is visible, `None` for a plain `pub use`.
+    /// The module where the item must be visible, `None` for everywhere.
     pub visible_in: Option<ModuleId>,
 }

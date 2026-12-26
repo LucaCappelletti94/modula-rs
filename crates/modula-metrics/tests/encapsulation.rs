@@ -4,7 +4,7 @@
 
 use modula_ir::{
     Crate, CrateGraph, CrateId, Edge, Item, ItemId, ItemKind, Module, ModuleId, ModuleKind,
-    Reexport, RefKind, SCHEMA_VERSION, Visibility,
+    RefKind, SCHEMA_VERSION, Visibility, VisibilityNeed,
 };
 use modula_metrics::encapsulation::encapsulation;
 
@@ -67,7 +67,7 @@ fn build(modules: &[ModuleSpec], items: &[ItemSpec], edges: &[(usize, usize)]) -
         modules,
         items,
         edges,
-        reexports: Vec::new(),
+        visibility_needs: Vec::new(),
     }
 }
 
@@ -247,9 +247,9 @@ fn a_named_reexport_keeps_its_item_as_visible_as_the_use() {
     ];
     let required = |visible_in: &[Option<u32>]| {
         let mut ir = build(&modules, &items, &[(1, 0)]);
-        ir.reexports = visible_in
+        ir.visibility_needs = visible_in
             .iter()
-            .map(|module| Reexport {
+            .map(|module| VisibilityNeed {
                 item: ItemId(0),
                 visible_in: module.map(ModuleId),
             })

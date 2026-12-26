@@ -334,7 +334,7 @@ mod tests {
             modules: vec![m(0, None, 0), m(1, Some(0), 1), m(2, Some(0), 1)],
             items: vec![it(0, 1), it(1, 2)],
             edges: vec![body(0, 1), body(1, 0)],
-            reexports: Vec::new(),
+            visibility_needs: Vec::new(),
         }
     }
 

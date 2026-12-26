@@ -560,12 +560,12 @@ fn a_named_reexport_records_where_it_is_visible() {
         .expect("extraction succeeds")
         .graph;
     let mut visible: Vec<(&str, Option<&str>)> = graph
-        .reexports
+        .visibility_needs
         .iter()
-        .map(|reexport| {
-            let module = reexport.visible_in.map(|id| graph.module(id));
+        .map(|need| {
+            let module = need.visible_in.map(|id| graph.module(id));
             (
-                graph.item(reexport.item).canonical_path.as_str(),
+                graph.item(need.item).canonical_path.as_str(),
                 module.map(|module| module.canonical_path.as_str()),
             )
         })
@@ -640,6 +640,63 @@ fn an_associated_type_is_as_visible_as_its_trait_and_type() {
     assert_eq!(
         visibility("interface::private::Local::Checkpoint"),
         &Visibility::Private
+    );
+}
+
+#[test]
+#[ignore = "loads a cargo workspace via rust-analyzer; run with --include-ignored"]
+fn unit_tests_only_record_what_they_use() {
+    let graph = RaExtractor
+        .extract(&opts("unittests"))
+        .expect("extraction succeeds")
+        .graph;
+
+    let mut extracted: Vec<&str> = graph
+        .items
+        .iter()
+        .map(|item| item.canonical_path.as_str())
+        .filter(|path| path.starts_with("unittests::code"))
+        .collect();
+    extracted.sort_unstable();
+    assert_eq!(
+        extracted,
+        [
+            "unittests::code",
+            "unittests::code::code",
+            "unittests::code::compiled_without_tests",
+        ]
+    );
+    assert!(!has_edge(
+        &graph,
+        "unittests::code",
+        "unittests::helper::imported",
+        RefKind::Import
+    ));
+
+    let mut used: Vec<&str> = graph
+        .visibility_needs
+        .iter()
+        .filter(|need| {
+            let holder = need.visible_in.map(|id| graph.module(id));
+            holder.is_some_and(|module| module.canonical_path == "unittests::code")
+        })
+        .map(|need| graph.item(need.item))
+        .filter(|item| item.kind != modula_ir::ItemKind::Module)
+        .map(|item| item.canonical_path.as_str())
+        .collect();
+    used.sort_unstable();
+    assert_eq!(
+        used,
+        [
+            "unittests::code::code",
+            "unittests::helper::Shared",
+            "unittests::helper::Shared::method",
+            "unittests::helper::imported",
+            "unittests::helper::in_file",
+            "unittests::helper::in_function",
+            "unittests::helper::in_impl",
+            "unittests::helper::in_macro",
+        ]
     );
 }
 
