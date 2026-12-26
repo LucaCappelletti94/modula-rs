@@ -14,8 +14,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use ra_ap_hir::{
-    self as hir, AssocItem, Crate, FileRange, GenericDef, HasVisibility as _, Impl, Module,
-    ModuleDef, ModuleSource, PathResolution, ScopeDef, Semantics,
+    self as hir, AssocItem, CfgAtom, CfgExpr, CfgOptions, Crate, FileRange, GenericDef,
+    HasAttrs as _, HasVisibility as _, Impl, Module, ModuleDef, ModuleSource, PathResolution,
+    ScopeDef, Semantics,
 };
 use ra_ap_ide::{Edition, RootDatabase};
 use ra_ap_load_cargo::{LoadCargoConfig, ProcMacroServerChoice, load_workspace};
@@ -24,13 +25,13 @@ use ra_ap_project_model::{
     CargoConfig, ProjectManifest, ProjectWorkspace, ProjectWorkspaceKind, RustLibSource,
     TargetDirectoryConfig, TargetKind,
 };
-use ra_ap_syntax::ast::{HasModuleItem as _, HasName as _, HasVisibility as _};
+use ra_ap_syntax::ast::{HasAttrs as _, HasModuleItem as _, HasName as _, HasVisibility as _};
 use ra_ap_syntax::{AstNode as _, SyntaxNode, ast};
 use ra_ap_vfs::Vfs;
 
 use modula_ir::{
     Crate as IrCrate, CrateGraph, CrateId, Edge, Item, ItemId, ItemKind, Module as IrModule,
-    ModuleId, ModuleKind, Reexport, RefKind, SCHEMA_VERSION, Visibility,
+    ModuleId, ModuleKind, RefKind, SCHEMA_VERSION, Visibility, VisibilityNeed,
 };
 
 use std::path::{Path, PathBuf};
@@ -113,6 +114,8 @@ impl RaExtractor {
         // (release) for loading and indexing std.
         let cargo_config = CargoConfig {
             sysroot: Some(RustLibSource::Discover),
+            // Unit tests are read for the items they use, see `walk_tests`.
+            set_test: true,
             target_dir_config: opts.target_dir_config.clone(),
             ..Default::default()
         };
@@ -190,6 +193,7 @@ impl RaExtractor {
             builder.add_import_edges();
             builder.collect_reexports();
             builder.walk_bodies();
+            builder.walk_tests();
 
             let mut ranges = std::mem::take(&mut builder.ranges);
             builder.locate(&mut ranges);
@@ -209,6 +213,15 @@ struct UseSite<'a> {
     edition: Edition,
     /// The module within which the `use` is visible, `None` for a plain `pub`.
     visible_in: Option<ModuleId>,
+    /// Whether only unit tests compile the `use`.
+    test_only: bool,
+}
+
+/// A piece of code that only unit tests compile.
+enum TestCode {
+    Module(Module),
+    Impl(Impl),
+    Item(ModuleDef),
 }
 
 /// Accumulates the IR while walking the rust-analyzer HIR.
@@ -232,12 +245,15 @@ struct Builder<'db> {
     /// `pub use` re-exports: `(re-exporting module, target item)`, including
     /// nested and glob re-exports.
     reexports: Vec<(ModuleId, ItemId)>,
-    /// The re-exports the graph records, see [`Reexport`].
-    named_reexports: BTreeSet<Reexport>,
+    /// How visible items must stay beyond their edges.
+    visibility_needs: BTreeSet<VisibilityNeed>,
     /// For each associated item or enum variant, the [`ItemId`] of the type it
     /// belongs to. Drives the per-type containers added by
     /// [`add_type_containers`](Self::add_type_containers).
     assoc_owner: BTreeMap<ItemId, ItemId>,
+    /// The unit test code left out of the graph, each with the module that
+    /// holds it.
+    tests: Vec<(TestCode, ModuleId)>,
     /// Edge multiplicities, keyed by `(from, to, kind)`.
     edges: BTreeMap<(ItemId, ItemId, RefKind), u32>,
     /// Where items and edges are written.
@@ -258,8 +274,9 @@ impl<'db> Builder<'db> {
             functions: Vec::new(),
             value_bodies: Vec::new(),
             reexports: Vec::new(),
-            named_reexports: BTreeSet::new(),
+            visibility_needs: BTreeSet::new(),
             assoc_owner: BTreeMap::new(),
+            tests: Vec::new(),
             edges: BTreeMap::new(),
             ranges: Ranges::default(),
         }
@@ -344,7 +361,11 @@ impl<'db> Builder<'db> {
         }
 
         for child in module.children(self.db) {
-            self.add_module(child, crate_id, Some(id), edition);
+            if self.is_test_only(ModuleDef::Module(child)) {
+                self.tests.push((TestCode::Module(child), id));
+            } else {
+                self.add_module(child, crate_id, Some(id), edition);
+            }
         }
     }
 
@@ -358,6 +379,10 @@ impl<'db> Builder<'db> {
             let Some(&owning) = self.module_ids.get(&module) else {
                 continue;
             };
+            if self.is_test_impl(imp) {
+                self.tests.push((TestCode::Impl(imp), owning));
+                continue;
+            }
 
             // Associated items are qualified by the implementing type, so an
             // inherent or trait impl method reads `module::SelfType::method`.
@@ -511,6 +536,10 @@ impl<'db> Builder<'db> {
         let Some(kind) = item_kind(def) else {
             return;
         };
+        if self.is_test_only(def) {
+            self.tests.push((TestCode::Item(def), owning_module));
+            return;
+        }
         let id = ItemId(self.items.len() as u32);
         self.item_ids.insert(def, id);
         self.defs.push((def, id));
@@ -608,7 +637,12 @@ impl<'db> Builder<'db> {
         let modules: Vec<Module> = self.module_ids.keys().copied().collect();
         for module in modules {
             let from = self.item_ids[&ModuleDef::Module(module)];
-            for (_name, scope_def) in module.scope(self.db, None) {
+            let edition = module.krate(self.db).edition(self.db);
+            let test_only = self.test_only_imports(module);
+            for (name, scope_def) in module.scope(self.db, None) {
+                if test_only.contains(&name.display(self.db, edition).to_string()) {
+                    continue;
+                }
                 let ScopeDef::ModuleDef(def) = scope_def else {
                     continue;
                 };
@@ -658,6 +692,7 @@ impl<'db> Builder<'db> {
                     scope: &scope,
                     edition,
                     visible_in,
+                    test_only: self.is_test_use(module.krate(self.db), &use_item),
                 };
                 if let Some(tree) = use_item.use_tree() {
                     self.collect_use_tree(&site, &tree, &[]);
@@ -677,7 +712,7 @@ impl<'db> Builder<'db> {
                 self.collect_use_tree(site, &subtree, &full);
             }
         } else if tree.star_token().is_some() {
-            if site.visible_in.is_some() {
+            if site.visible_in.is_some() || site.test_only {
                 return;
             }
             // `pub use prefix::*`: re-export the public items of `prefix`. Use the
@@ -712,11 +747,11 @@ impl<'db> Builder<'db> {
                 && let Some(def) = site.scope.get(&name)
                 && let Some(&to) = self.item_ids.get(def)
             {
-                self.named_reexports.insert(Reexport {
+                self.visibility_needs.insert(VisibilityNeed {
                     item: to,
                     visible_in: site.visible_in,
                 });
-                if site.visible_in.is_none() {
+                if site.visible_in.is_none() && !site.test_only {
                     self.reexports.push((site.module_id, to));
                 }
             }
@@ -854,6 +889,110 @@ impl<'db> Builder<'db> {
         }
     }
 
+    /// Records every item the unit tests use, which must stay visible in the
+    /// module that holds them. The tests themselves are not part of the graph.
+    fn walk_tests(&mut self) {
+        let sema = Semantics::new(self.db);
+        let mut pending = std::mem::take(&mut self.tests);
+        let mut needs = Vec::new();
+        for (&module, &id) in &self.module_ids {
+            let krate = module.krate(self.db);
+            sema.module_definition_node(module);
+            for use_item in module_use_items(self.db, module) {
+                if self.is_test_use(krate, &use_item) {
+                    needs.extend(self.needs_in(id, &sema, use_item.syntax()));
+                }
+            }
+        }
+        while let Some((code, holder)) = pending.pop() {
+            let node = match code {
+                TestCode::Module(module) => {
+                    let files = module.children(self.db).filter(|it| !it.is_inline(self.db));
+                    pending.extend(files.map(|child| (TestCode::Module(child), holder)));
+                    Some(sema.module_definition_node(module).value)
+                }
+                TestCode::Impl(imp) => sema.source(imp).map(|it| it.value.syntax().clone()),
+                TestCode::Item(def) => definition_node(&sema, def),
+            };
+            if let Some(node) = node {
+                needs.extend(self.needs_in(holder, &sema, &node));
+            }
+        }
+        self.visibility_needs.extend(needs);
+    }
+
+    /// The items `code` uses, which must stay visible in `module`.
+    fn needs_in(
+        &self,
+        module: ModuleId,
+        sema: &Semantics<'_, RootDatabase>,
+        code: &SyntaxNode,
+    ) -> Vec<VisibilityNeed> {
+        let used = catch_unwind(AssertUnwindSafe(|| {
+            resolve_refs(sema, self.db, &self.item_ids, code)
+        }));
+        used.unwrap_or_default()
+            .into_iter()
+            .map(|(item, _)| VisibilityNeed {
+                item,
+                visible_in: Some(module),
+            })
+            .collect()
+    }
+
+    /// Whether only unit tests compile `def`.
+    fn is_test_only(&self, def: ModuleDef) -> bool {
+        let is_test =
+            matches!(def, ModuleDef::Function(it) if it.is_test(self.db) || it.is_bench(self.db));
+        is_test
+            || def.module(self.db).is_some_and(|module| {
+                ModuleDef::attrs(&def, self.db)
+                    .and_then(|attrs| attrs.cfgs(self.db))
+                    .is_some_and(|cfg| needs_test(module.krate(self.db).cfg(self.db), cfg))
+            })
+    }
+
+    /// Whether only unit tests compile `imp`.
+    fn is_test_impl(&self, imp: Impl) -> bool {
+        let options = imp.module(self.db).krate(self.db).cfg(self.db);
+        imp.attrs(self.db)
+            .cfgs(self.db)
+            .is_some_and(|cfg| needs_test(options, cfg))
+    }
+
+    /// Whether only unit tests compile `use_item`.
+    fn is_test_use(&self, krate: Crate, use_item: &ast::Use) -> bool {
+        use_item
+            .attrs()
+            .filter_map(|attribute| match attribute.meta()? {
+                ast::Meta::CfgMeta(cfg) => cfg.cfg_predicate(),
+                _ => None,
+            })
+            .any(|cfg| needs_test(krate.cfg(self.db), &CfgExpr::parse_from_ast(cfg)))
+    }
+
+    /// The names only unit tests import into `module`, globs aside.
+    fn test_only_imports(&self, module: Module) -> HashSet<String> {
+        let krate = module.krate(self.db);
+        module_use_items(self.db, module)
+            .iter()
+            .filter(|use_item| self.is_test_use(krate, use_item))
+            .flat_map(|use_item| {
+                use_item
+                    .syntax()
+                    .descendants()
+                    .filter_map(ast::UseTree::cast)
+            })
+            .filter(|tree| tree.use_tree_list().is_none() && tree.star_token().is_none())
+            .filter_map(
+                |tree| match tree.rename().and_then(|rename| rename.name()) {
+                    Some(name) => Some(name.text().to_string()),
+                    None => path_segments(tree.path()?).pop(),
+                },
+            )
+            .collect()
+    }
+
     /// Records the references of one body, keeping the first range per target.
     fn add_body_edges(&mut self, from: ItemId, targets: Vec<(ItemId, FileRange)>) {
         for (to, range) in targets {
@@ -896,6 +1035,9 @@ impl<'db> Builder<'db> {
             .into_iter()
             .flat_map(|krate| Impl::all_in_crate(self.db, krate))
         {
+            if !self.module_ids.contains_key(&imp.module(self.db)) || self.is_test_impl(imp) {
+                continue;
+            }
             let Some(&from) = imp
                 .self_ty(self.db)
                 .as_adt()
@@ -1013,7 +1155,7 @@ impl<'db> Builder<'db> {
             modules: self.modules,
             items: self.items,
             edges,
-            reexports: self.named_reexports.into_iter().collect(),
+            visibility_needs: self.visibility_needs.into_iter().collect(),
         };
         // A `pub use` only exposes its target if the re-exporting module is
         // itself publicly reachable.
@@ -1121,6 +1263,15 @@ fn definition_node(sema: &Semantics<'_, RootDatabase>, def: ModuleDef) -> Option
         ModuleDef::TypeAlias(it) => sema.source(it)?.value.syntax().clone(),
         _ => return None,
     })
+}
+
+/// Whether `cfg` holds with these options, but not without `test`.
+fn needs_test(options: &CfgOptions, cfg: &CfgExpr) -> bool {
+    let without_test = |atom: &CfgAtom| {
+        let is_test = matches!(atom, CfgAtom::Flag(flag) if flag.as_str() == "test");
+        !is_test && options.check_atom(atom)
+    };
+    options.check(cfg) == Some(true) && cfg.fold(&without_test) == Some(false)
 }
 
 /// The segments of a path as plain strings (`crate`/`self`/`super` keywords are

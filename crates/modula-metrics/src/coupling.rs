@@ -155,7 +155,7 @@ mod tests {
             modules,
             items: Vec::new(),
             edges: Vec::new(),
-            reexports: Vec::new(),
+            visibility_needs: Vec::new(),
         }
     }
 

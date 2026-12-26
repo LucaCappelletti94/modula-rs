@@ -88,7 +88,7 @@ fn sample() -> CrateGraph {
             kind: RefKind::Body,
             weight: 1,
         }],
-        reexports: Vec::new(),
+        visibility_needs: Vec::new(),
     }
 }
 
@@ -175,7 +175,7 @@ fn public_api_requires_a_pub_chain_to_the_root() {
             item(2, "k::hidden::leaked", 2, Visibility::Public),
         ],
         edges: Vec::new(),
-        reexports: Vec::new(),
+        visibility_needs: Vec::new(),
     };
 
     graph.compute_public_api();

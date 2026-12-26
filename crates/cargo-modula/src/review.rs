@@ -210,7 +210,7 @@ fn absent() -> Extraction {
             modules: Vec::new(),
             items: Vec::new(),
             edges: Vec::new(),
-            reexports: Vec::new(),
+            visibility_needs: Vec::new(),
         },
         locations: SourceMap::default(),
     }

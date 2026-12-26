@@ -323,7 +323,7 @@ mod tests {
                 item(3, "k::b::internal", 2, Visibility::Crate),
             ],
             edges: vec![edge(0, 1), edge(0, 2), edge(0, 3)],
-            reexports: Vec::new(),
+            visibility_needs: Vec::new(),
         };
         graph.compute_public_api();
         graph
