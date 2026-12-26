@@ -1,6 +1,6 @@
 ---
 source: crates/modula-extract/tests/spike.rs
-expression: normalized(&graph)
+expression: normalized(& graph)
 ---
 {
   "edges": [
@@ -62,13 +62,13 @@ expression: normalized(&graph)
     },
     {
       "kind": "Function",
-      "owning_module": "rich::types::Outer",
+      "owning_module": "rich::logic::Outer",
       "path": "rich::logic::Outer::greet",
       "visibility": "Private"
     },
     {
       "kind": "Function",
-      "owning_module": "rich::types::Outer",
+      "owning_module": "rich::logic::Outer",
       "path": "rich::logic::Outer::helper",
       "visibility": "Private"
     },
@@ -122,6 +122,13 @@ expression: normalized(&graph)
       "kind": "Mod",
       "parent": "rich",
       "path": "rich::logic",
+      "visibility": "Public"
+    },
+    {
+      "depth": 2,
+      "kind": "Type",
+      "parent": "rich::logic",
+      "path": "rich::logic::Outer",
       "visibility": "Public"
     },
     {

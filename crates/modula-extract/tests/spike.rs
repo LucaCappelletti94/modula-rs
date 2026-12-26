@@ -482,6 +482,37 @@ fn use_imports_produce_import_edges_from_module_nodes() {
 
 #[test]
 #[ignore = "loads a cargo workspace via rust-analyzer; run with --include-ignored"]
+fn a_method_belongs_to_the_module_of_its_impl() {
+    let graph = RaExtractor
+        .extract(&opts("splitimpl"))
+        .expect("extraction succeeds")
+        .graph;
+    let item = |path: &str| {
+        graph
+            .items
+            .iter()
+            .find(|item| item.canonical_path == path)
+            .unwrap_or_else(|| panic!("{path} extracted"))
+    };
+    let home = |path: &str| {
+        let module = graph.real_module(item(path).owning_module);
+        graph.module(module).canonical_path.as_str()
+    };
+    assert_eq!(home("splitimpl::Db"), "splitimpl");
+    assert_eq!(home("splitimpl::kept::Db::kept"), "splitimpl::kept");
+    assert_eq!(home("splitimpl::users::Db::used"), "splitimpl::users");
+    assert_eq!(home("splitimpl::users::Db::clone"), "splitimpl::users");
+
+    // A method is public with its type, whatever module holds the impl.
+    let is_public = |path: &str| item(path).reachable_pub_api;
+    assert!(is_public("splitimpl::users::Db::used"));
+    assert!(is_public("splitimpl::kept::Exported::exported"));
+    assert!(!is_public("splitimpl::kept::Db::kept"));
+    assert!(!is_public("splitimpl::kept::Hidden::hidden"));
+}
+
+#[test]
+#[ignore = "loads a cargo workspace via rust-analyzer; run with --include-ignored"]
 fn pub_use_reexport_marks_item_as_public_api() {
     let graph = RaExtractor
         .extract(&opts("reexport"))
@@ -744,8 +775,7 @@ fn rich_captures_signature_impl_and_method_edges() {
         "missing greet -> helper body edge"
     );
 
-    // The Outer type container is parented to the DECLARATION module
-    // (`rich::types`), even though its impls live in `rich::logic`.
+    // The type itself stays in the module that declares it.
     let outer = graph
         .modules
         .iter()

@@ -105,6 +105,29 @@ fn a_checkout_left_by_a_killed_review_is_removed_by_the_next() {
 
 #[test]
 #[ignore = "runs the full extractor; needs a toolchain"]
+fn a_method_its_own_type_calls_from_another_module_is_not_over_exposed() {
+    let directory = repository();
+    let root = directory.path();
+    write(root, "demo/src/lib.rs", "mod a;\nmod b;\nstruct Db;\n");
+    commit(root, "base");
+    write(
+        root,
+        "demo/src/a.rs",
+        "impl crate::Db {\n    pub(crate) fn kept(&self) {}\n}\n",
+    );
+    write(
+        root,
+        "demo/src/b.rs",
+        "impl crate::Db {\n    fn user(&self) {\n        self.kept()\n    }\n}\n",
+    );
+
+    let output = modula(root, &["--base", "main", "--json"]);
+    let report = report(&output);
+    assert_eq!(report["findings"], serde_json::json!([]), "{report:#}");
+}
+
+#[test]
+#[ignore = "runs the full extractor; needs a toolchain"]
 fn a_working_tree_that_closes_a_cycle_is_denied() {
     let directory = repository();
     let root = directory.path();
