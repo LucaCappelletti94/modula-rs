@@ -1,0 +1,147 @@
+name: modula
+description: >-
+  Reviews a pull request for new cycles between Rust modules and for items more visible than their
+  users need.
+
+branding:
+  icon: 'git-merge'
+  color: 'gray-dark'
+
+inputs:
+  version:
+    description: The released version to install, empty builds the version of this action
+    required: false
+    default: ''
+  install:
+    description: Install modula, false uses the cargo modula already on the path
+    required: false
+    default: 'true'
+  cwd:
+    description: The workspace directory to analyze
+    required: false
+    default: '.'
+  package:
+    description: Analyze the workspace member with this name instead of the whole workspace
+    required: false
+    default: ''
+  pr-number:
+    description: Post every finding together in one review on this pull request instead of failing the job
+    required: false
+    default: ''
+  dry-run:
+    description: Render the review into the job summary without posting in any mode
+    required: false
+    default: 'false'
+  annotations:
+    description: Annotate every finding, which needs no token
+    required: false
+    default: 'true'
+  mode:
+    description: review posts the findings in one job, prepare leaves the report for a later job, post reviews it on the pull request its workflow_run run built
+    required: false
+    default: 'review'
+  payload:
+    description: Directory holding the prepared review, written by prepare and read by post
+    required: false
+    default: ''
+
+outputs:
+  review-status:
+    description: How the review ended, posted, dry-run, prepared, skipped-clean, skipped-readonly, skipped-stale, rejected or failed, empty without a review
+    value: ${{ steps.review.outputs.status }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Install modula
+      if: ${{ inputs.mode != 'post' && inputs.install == 'true' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        if [ -z "$VERSION" ]; then
+          cd "$GITHUB_ACTION_PATH"
+          cargo install --locked --path crates/cargo-modula
+          exit
+        fi
+        # Keep these targets in sync with the release matrix in .github/workflows/release.yml.
+        case "$RUNNER_OS/$RUNNER_ARCH" in
+          Linux/X64)   target=x86_64-unknown-linux-gnu ;;
+          Linux/ARM64) target=aarch64-unknown-linux-gnu ;;
+          *)
+            echo "::error title=modula::no released binary runs on $RUNNER_OS/$RUNNER_ARCH, leave version empty to build it"
+            exit 1
+            ;;
+        esac
+        asset="cargo-modula-$target.tar.gz"
+        dest="$RUNNER_TEMP/modula-bin"
+        mkdir -p "$dest"
+        gh release download "v$VERSION" --repo LucaCappelletti94/modula-rs --pattern "$asset" \
+          --dir "$dest" --clobber
+        tar -xzf "$dest/$asset" -C "$dest"
+        echo "$dest" >> "$GITHUB_PATH"
+
+    - name: Resolve the range
+      id: range
+      if: ${{ inputs.mode != 'post' }}
+      shell: bash
+      working-directory: ${{ inputs.cwd }}
+      run: bash "$GITHUB_ACTION_PATH/.github/action/range.sh"
+
+    - name: Analyze the modules
+      id: scan
+      if: ${{ inputs.mode != 'post' }}
+      shell: bash
+      working-directory: ${{ inputs.cwd }}
+      env:
+        BASE: ${{ steps.range.outputs.base }}
+        HEAD: ${{ steps.range.outputs.head }}
+        PACKAGE: ${{ inputs.package }}
+        PR_NUMBER: ${{ inputs.pr-number }}
+        DRY_RUN: ${{ inputs.dry-run }}
+        ANNOTATIONS: ${{ inputs.annotations }}
+      run: |
+        set -euo pipefail
+        # Macro expansion needs both, for the toolchain the workspace selects.
+        rustup component add rust-src rust-analyzer
+        echo "version=$(cargo modula --version | awk '{ print $NF }')" >> "$GITHUB_OUTPUT"
+        args=(--workspace)
+        [ -z "$PACKAGE" ] || args=(--package "$PACKAGE")
+        if [ -z "$BASE" ]; then
+          echo "modula: this event has no base to compare with, the project is scored"
+          cargo modula "${args[@]}"
+          exit
+        fi
+        args+=(--base "$BASE" --head "$HEAD")
+        [ "$ANNOTATIONS" != true ] || args+=(--github)
+        if [ -z "$PR_NUMBER" ] && [ "$DRY_RUN" != true ]; then
+          cargo modula "${args[@]}"
+          exit
+        fi
+        # A review reports the findings instead of failing the job.
+        cargo modula --json --no-fail "${args[@]}" > "$RUNNER_TEMP/modula-report.json"
+
+    - name: Review the findings on the pull request
+      id: review
+      if: ${{ inputs.mode == 'post' || (steps.range.outputs.base != '' && (inputs.pr-number != '' || inputs.dry-run == 'true')) }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        MODE: ${{ inputs.mode }}
+        DRY_RUN: ${{ inputs.dry-run }}
+        PR_NUMBER: ${{ inputs.pr-number }}
+        PAYLOAD: ${{ inputs.payload }}
+        VERSION: ${{ steps.scan.outputs.version }}
+        SCANNED_HEAD: ${{ steps.range.outputs.head }}
+        EVENT_NAME: ${{ github.event_name }}
+        RUN_ID: ${{ github.event.workflow_run.id }}
+      run: |
+        export PAYLOAD="${PAYLOAD:-$RUNNER_TEMP/modula-payload}"
+        export REPORT="$RUNNER_TEMP/modula-report.json"
+        export STATUS="$RUNNER_TEMP/modula-review-status"
+        code=0
+        bash "$GITHUB_ACTION_PATH/.github/action/review.sh" || code=$?
+        echo "status=$(cat "$STATUS" 2>/dev/null || echo failed)" >> "$GITHUB_OUTPUT"
+        exit "$code"

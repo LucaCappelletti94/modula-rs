@@ -91,8 +91,9 @@ struct Args {
     #[arg(long, value_name = "REV", requires = "base")]
     head: Option<String>,
 
-    /// Print GitHub workflow annotations next to the findings.
-    #[arg(long, requires = "base", conflicts_with = "json")]
+    /// Print GitHub workflow annotations next to the findings, on stderr with
+    /// `--json`.
+    #[arg(long, requires = "base")]
     github: bool,
 
     /// Exit 0 even when a finding denies the change.
