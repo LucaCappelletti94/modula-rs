@@ -88,7 +88,7 @@ pub fn module_coupling(ir: &CrateGraph, agg: &ModuleAggregation) -> Vec<ModuleCo
         .map(|i| {
             let intra = agg.intra[i];
             let total = intra + out_weight[i] + in_weight[i];
-            let cohesion = (total > 0.0).then(|| intra / total);
+            let cohesion = (total > 0.0).then_some(intra / total);
             let (ca, ce) = (in_degree[i], out_degree[i]);
             let instability = (ca + ce > 0).then(|| ce as f64 / (ca + ce) as f64);
             // `type_composition` only records a module once it has a type, so a
