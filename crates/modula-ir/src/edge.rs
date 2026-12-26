@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ItemId;
+use crate::{ItemId, ModuleId};
 
 /// The kind of reference an edge represents.
 ///
@@ -38,4 +38,17 @@ pub struct Edge {
     pub kind: RefKind,
     /// Multiplicity: how many syntactic occurrences this edge collapses.
     pub weight: u32,
+}
+
+/// An item re-exported by name through a `use` with a visibility of its own.
+///
+/// The compiler rejects a named re-export wider than its item, so the item must
+/// stay visible at least as far as the `use`. A glob skips such an item instead
+/// and is not recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Reexport {
+    /// The re-exported item.
+    pub item: ItemId,
+    /// The module within which the `use` is visible, `None` for a plain `pub use`.
+    pub visible_in: Option<ModuleId>,
 }

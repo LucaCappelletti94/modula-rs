@@ -30,7 +30,8 @@ use std::io::Read;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Crate, CrateGraph, CrateId, Edge, Item, ItemKind, Module, ModuleId, ModuleKind, Visibility,
+    Crate, CrateGraph, CrateId, Edge, Item, ItemKind, Module, ModuleId, ModuleKind, Reexport,
+    Visibility,
 };
 
 /// Magic bytes that mark a binary IR container.
@@ -114,14 +115,21 @@ impl TryFrom<u8> for Compression {
 /// compression. Native callers compress the result and pass it to
 /// [`wrap_container`]; tests and uncompressed writers can wrap it directly.
 pub fn encode_compact(graph: &CrateGraph) -> Result<Vec<u8>, ContainerError> {
-    Ok(postcard::to_allocvec(&CompactGraph::from_graph(graph))?)
+    let payload = postcard::to_allocvec(&CompactGraph::from_graph(graph))?;
+    Ok(postcard::to_extend(&graph.reexports, payload)?)
 }
 
 /// Decodes a compact postcard payload (no header) back into a graph,
 /// reconstructing the derived module and item paths and module depths.
 pub fn decode_compact(payload: &[u8]) -> Result<CrateGraph, ContainerError> {
-    let compact: CompactGraph = postcard::from_bytes(payload)?;
-    Ok(compact.into_graph())
+    let (compact, rest) = postcard::take_from_bytes::<CompactGraph>(payload)?;
+    // A payload written before re-exports were recorded ends here.
+    let reexports = if rest.is_empty() {
+        Vec::new()
+    } else {
+        postcard::from_bytes(rest)?
+    };
+    Ok(compact.into_graph(reexports))
 }
 
 /// Prepends the container header to an already-encoded (and, for
@@ -286,7 +294,7 @@ impl CompactGraph {
         }
     }
 
-    fn into_graph(self) -> CrateGraph {
+    fn into_graph(self, reexports: Vec<Reexport>) -> CrateGraph {
         let (modules, items) = {
             let by_id: HashMap<ModuleId, &CompactModule> =
                 self.modules.iter().map(|m| (m.id, m)).collect();
@@ -344,6 +352,7 @@ impl CompactGraph {
             modules,
             items,
             edges: self.edges,
+            reexports,
         }
     }
 }
@@ -514,7 +523,25 @@ mod tests {
                     weight: 1,
                 },
             ],
+            reexports: vec![
+                Reexport {
+                    item: ItemId(0),
+                    visible_in: None,
+                },
+                Reexport {
+                    item: ItemId(1),
+                    visible_in: Some(ModuleId(1)),
+                },
+            ],
         }
+    }
+
+    #[test]
+    fn a_payload_without_reexports_still_decodes() {
+        let mut g = graph();
+        let payload = postcard::to_allocvec(&CompactGraph::from_graph(&g)).unwrap();
+        g.reexports.clear();
+        assert_eq!(decode_compact(&payload).unwrap(), g);
     }
 
     #[test]

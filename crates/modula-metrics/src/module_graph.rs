@@ -138,6 +138,7 @@ mod tests {
                 kind: RefKind::Body,
                 weight: 1,
             }],
+            reexports: Vec::new(),
         };
         let agg = ModuleAggregation::build(&ir, &RefKindWeights::default());
         assert_eq!(agg.len(), 1, "both type containers roll up to mod a");

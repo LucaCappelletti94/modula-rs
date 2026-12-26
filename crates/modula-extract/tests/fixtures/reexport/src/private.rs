@@ -17,3 +17,9 @@ pub struct OnlyCrate;
 
 /// Imported only via a private `use`: not public API.
 pub struct OnlyPrivate;
+
+/// Re-exported only via `pub(super) use`.
+pub struct OnlySuper;
+
+/// Re-exported only via `pub(in path) use`.
+pub struct OnlyPath;

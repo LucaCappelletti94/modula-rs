@@ -153,6 +153,7 @@ mod tests {
             modules,
             items: item_vec,
             edges,
+            reexports: Vec::new(),
         }
     }
 

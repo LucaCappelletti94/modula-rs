@@ -235,6 +235,7 @@ impl CrateGraphBuilder {
             modules: self.modules,
             items: self.items,
             edges,
+            reexports: Vec::new(),
         };
         graph.compute_public_api();
         Ok(graph)

@@ -79,6 +79,7 @@ fn graph(items: &[(&str, &str, Visibility)], references: &[(&str, &str, RefKind)
         modules,
         items: declared,
         edges,
+        reexports: Vec::new(),
     }
 }
 

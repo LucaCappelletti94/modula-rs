@@ -42,6 +42,7 @@ fn empty_crate() -> CrateGraph {
         }],
         items: Vec::new(),
         edges: Vec::new(),
+        reexports: Vec::new(),
     }
 }
 
@@ -128,6 +129,7 @@ fn flat_single_module_crate_has_na_headline() {
         ],
         // Intra-type cohesion plus one cross-type edge.
         edges: vec![body(1, 0), body(3, 2), body(3, 1)],
+        reexports: Vec::new(),
     };
     let result = analyze(&ir, &AnalysisConfig::default()).unwrap();
     // Cohesion is measured at the real-module level (type containers roll up to
@@ -200,6 +202,7 @@ fn graph_with_module_items_scores_cleanly() {
                 weight: 1,
             },
         ],
+        reexports: Vec::new(),
     };
 
     let result = analyze(&ir, &AnalysisConfig::default()).expect("module-item graph analyzes");

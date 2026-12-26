@@ -15,7 +15,7 @@
 
 use std::collections::HashSet;
 
-use modula_ir::{CrateGraph, ItemId, ItemKind, ModuleId, RefKind, Visibility};
+use modula_ir::{CrateGraph, ItemId, ItemKind, ModuleId, Reexport, RefKind, Visibility};
 use serde::Serialize;
 
 /// An item exposed more widely than its use-set requires.
@@ -102,6 +102,10 @@ pub(crate) fn over_exposed(ir: &CrateGraph) -> Vec<OverExposure> {
     for edge in &ir.edges {
         consumers[edge.to.index()].push((edge.from, edge.kind));
     }
+    let mut reexports: Vec<Vec<&Reexport>> = vec![Vec::new(); ir.items.len()];
+    for reexport in &ir.reexports {
+        reexports[reexport.item.index()].push(reexport);
+    }
 
     let mut result = Vec::new();
     for item in &ir.items {
@@ -127,7 +131,7 @@ pub(crate) fn over_exposed(ir: &CrateGraph) -> Vec<OverExposure> {
             // Without a user the graph cannot tell what the item needs.
             continue;
         }
-        let required = required_visibility(ir, item.id, consumers);
+        let required = required_visibility(ir, item.id, consumers, &reexports[item.id.index()]);
         if item.visibility.restrictiveness() > required.restrictiveness() {
             result.push(OverExposure {
                 item: item.id,
@@ -148,11 +152,13 @@ pub(crate) fn over_exposed(ir: &CrateGraph) -> Vec<OverExposure> {
 /// over-exposure must be expressible as actual `pub`/`pub(crate)`/`pub(super)`.
 ///
 /// An item named in a signature or a bound also needs the visibility of that
-/// declaration, or a private type ends up in a wider interface.
+/// declaration, or a private type ends up in a wider interface. An item
+/// re-exported by name must be visible wherever the `use` is.
 fn required_visibility(
     ir: &CrateGraph,
     item: ItemId,
     consumers: &[(ItemId, RefKind)],
+    reexports: &[&Reexport],
 ) -> Visibility {
     let owner = ir.real_module(ir.item(item).owning_module);
     let krate = ir.item(item).crate_id;
@@ -173,6 +179,14 @@ fn required_visibility(
             && consumer.visibility.restrictiveness() > required.restrictiveness()
         {
             required = consumer.visibility.clone();
+        }
+    }
+    for reexport in reexports {
+        let needed = reexport.visible_in.map_or(Visibility::Public, |module| {
+            needed_visibility(ir, owner, krate, module, ir.module(module).crate_id)
+        });
+        if needed.restrictiveness() > required.restrictiveness() {
+            required = needed;
         }
     }
     required
@@ -288,6 +302,7 @@ mod tests {
             modules,
             items: Vec::new(),
             edges: Vec::new(),
+            reexports: Vec::new(),
         }
     }
 
@@ -355,6 +370,7 @@ mod tests {
                 kind: RefKind::Body,
                 weight: 1,
             }],
+            reexports: Vec::new(),
         }
     }
 
