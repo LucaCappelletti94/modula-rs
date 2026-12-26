@@ -9,6 +9,7 @@
 
 pub mod analysis;
 pub mod cohesion;
+pub mod compare;
 pub mod coupling;
 pub mod cycles;
 pub mod encapsulation;
