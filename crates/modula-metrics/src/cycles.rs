@@ -60,11 +60,14 @@ impl TangleReport {
 
 /// The strongly connected components with more than one module, as node indices
 /// of `agg`.
-pub(crate) fn strongly_connected(agg: &ModuleAggregation) -> Result<Vec<Vec<usize>>, GraphError> {
+pub(crate) fn strongly_connected(
+    nodes: usize,
+    arcs: impl ExactSizeIterator<Item = (usize, usize)>,
+) -> Result<Vec<Vec<usize>>, GraphError> {
     let graph: SquareCSR2D<CSR2D<usize, usize, usize>> = DiEdgesBuilder::default()
-        .expected_number_of_edges(agg.inter.len())
-        .expected_shape(agg.len())
-        .edges(agg.inter.keys().copied())
+        .expected_number_of_edges(arcs.len())
+        .expected_shape(nodes)
+        .edges(arcs)
         .build()
         .map_err(|e| GraphError::Build(format!("{e:?}")))?;
     Ok(graph
@@ -84,7 +87,7 @@ pub fn tangles(agg: &ModuleAggregation) -> Result<TangleReport, GraphError> {
     }
 
     // Kept as a raw diagnostic.
-    let components = strongly_connected(agg)?;
+    let components = strongly_connected(agg.len(), agg.inter.keys().copied())?;
     let sccs: Vec<Vec<ModuleId>> = components
         .iter()
         .map(|component| component.iter().map(|&node| agg.nodes[node]).collect())
