@@ -11,6 +11,14 @@ reports the cycles between modules a branch closes and the items it leaves more 
 
 A comment above an item, such as `// modula: allow(new-cycle)` or `// modula: allow(over-exposed)`, accepts the findings inside it.
 
+A `.modula.toml` in the project or above it sets each rule to `deny`, `warn` or `allow`. These are the defaults.
+
+```toml
+[rules]
+new-cycle = "deny"
+over-exposed = "warn"
+```
+
 The GitHub Action posts the same findings as a review.
 
 ```yaml
