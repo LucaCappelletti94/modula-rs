@@ -20,6 +20,7 @@ mod edge;
 mod ids;
 mod item;
 mod krate;
+mod location;
 mod module;
 mod visibility;
 
@@ -31,6 +32,7 @@ pub use edge::{Edge, RefKind};
 pub use ids::{CrateId, ItemId, ModuleId};
 pub use item::{Item, ItemKind};
 pub use krate::Crate;
+pub use location::{ItemLocation, Location, Position, SourceMap};
 pub use module::{Module, ModuleKind};
 pub use visibility::Visibility;
 

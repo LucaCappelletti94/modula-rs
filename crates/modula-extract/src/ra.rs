@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use ra_ap_hir::{
-    self as hir, AssocItem, Crate, GenericDef, HasVisibility as _, Impl, Module, ModuleDef,
-    ModuleSource, PathResolution, ScopeDef, Semantics,
+    self as hir, AssocItem, Crate, FileRange, GenericDef, HasVisibility as _, Impl, Module,
+    ModuleDef, ModuleSource, PathResolution, ScopeDef, Semantics,
 };
 use ra_ap_ide::{Edition, RootDatabase};
 use ra_ap_load_cargo::{LoadCargoConfig, ProcMacroServerChoice, load_workspace};
@@ -34,7 +34,9 @@ use modula_ir::{
 
 use std::path::{Path, PathBuf};
 
-use modula_extract_api::{ExtractRequest, Extractor, Language, Rust};
+use modula_extract_api::{ExtractRequest, Extraction, Extractor, Language, Rust};
+
+use crate::locate::{self, ItemRanges, Ranges};
 
 /// rust-analyzer version this extractor is pinned against, recorded in the IR
 /// for provenance and cache invalidation.
@@ -65,7 +67,7 @@ impl Extractor for RaExtractor {
             || (root.is_file() && root.file_name().is_some_and(|n| n == "Cargo.toml"))
     }
 
-    fn extract(&self, req: &ExtractRequest) -> anyhow::Result<CrateGraph> {
+    fn extract(&self, req: &ExtractRequest) -> anyhow::Result<Extraction> {
         let opts = RustOptions {
             manifest_path: resolve_manifest(&req.root)?,
             package: req.options.member.clone(),
@@ -93,7 +95,7 @@ fn resolve_manifest(root: &Path) -> anyhow::Result<PathBuf> {
 }
 
 impl RaExtractor {
-    fn extract_rust(&self, opts: &RustOptions) -> anyhow::Result<CrateGraph> {
+    fn extract_rust(&self, opts: &RustOptions) -> anyhow::Result<Extraction> {
         // The sysroot is always enabled so std-library generic wrappers (`Vec`,
         // `Option`, `Box`, `Result`, ...) resolve. This lets the type walk
         // descend into a local type argument like `Vec<Local>` and emit the edge
@@ -119,6 +121,8 @@ impl RaExtractor {
         // Resolve the manifest, load the project workspace (kept so we can read
         // its cargo target metadata), and pick the lib/bin target roots to keep.
         let manifest_abs = absolute_manifest(&opts.manifest_path)?;
+        let manifest_path = Path::new(manifest_abs.as_str());
+        let repository = locate::repository_root(manifest_path.parent().unwrap_or(manifest_path));
         let manifest = ProjectManifest::discover_single(manifest_abs.as_path())?;
         let mut workspace = ProjectWorkspace::load(manifest, &cargo_config, &progress)?;
         let selection = select_targets(&workspace, &manifest_abs, opts)?;
@@ -177,7 +181,12 @@ impl RaExtractor {
             builder.collect_reexports();
             builder.walk_bodies();
 
-            Ok(builder.finish())
+            let mut ranges = std::mem::take(&mut builder.ranges);
+            builder.locate(&mut ranges);
+            Ok(Extraction {
+                graph: builder.finish(),
+                locations: ranges.into_source_map(&db, &vfs, &repository),
+            })
         })
     }
 }
@@ -209,6 +218,8 @@ struct Builder<'db> {
     assoc_owner: HashMap<ItemId, ItemId>,
     /// Edge multiplicities, keyed by `(from, to, kind)`.
     edges: BTreeMap<(ItemId, ItemId, RefKind), u32>,
+    /// Where items and edges are written.
+    ranges: Ranges,
 }
 
 impl<'db> Builder<'db> {
@@ -227,6 +238,7 @@ impl<'db> Builder<'db> {
             reexports: Vec::new(),
             assoc_owner: HashMap::new(),
             edges: BTreeMap::new(),
+            ranges: Ranges::default(),
         }
     }
 
@@ -809,9 +821,7 @@ impl<'db> Builder<'db> {
                 body_targets(&sema, db, item_ids, function)
             }));
             if let Ok(targets) = resolved {
-                for to in targets {
-                    self.add_edge(from, to, RefKind::Body);
-                }
+                self.add_body_edges(from, targets);
             }
         }
 
@@ -822,10 +832,139 @@ impl<'db> Builder<'db> {
                 value_init_targets(&sema, db, item_ids, value)
             }));
             if let Ok(targets) = resolved {
-                for to in targets {
-                    self.add_edge(from, to, RefKind::Body);
-                }
+                self.add_body_edges(from, targets);
             }
+        }
+    }
+
+    /// Records the references of one body, keeping the first range per target.
+    fn add_body_edges(&mut self, from: ItemId, targets: Vec<(ItemId, FileRange)>) {
+        for (to, range) in targets {
+            self.add_edge(from, to, RefKind::Body);
+            self.ranges
+                .edges
+                .entry((from, to, RefKind::Body))
+                .or_insert(range);
+        }
+    }
+
+    /// Finds where every item is declared and where its declaration names the
+    /// targets of its signature, bound, impl, and import edges. Each definition
+    /// is processed in isolation, like the bodies.
+    fn locate(&self, ranges: &mut Ranges) {
+        let sema = Semantics::new(self.db);
+        for &(def, id) in &self.defs {
+            let found = catch_unwind(AssertUnwindSafe(|| {
+                (
+                    definition_ranges(&sema, def),
+                    definition_node(&sema, def).map(|node| self.named_items(&sema, &node)),
+                )
+            }));
+            let Ok((item, named)) = found else {
+                continue;
+            };
+            if let Some(item) = item {
+                ranges.items.insert(id, item);
+            }
+            for (to, range) in named.unwrap_or_default() {
+                self.locate_edge(ranges, (id, to, RefKind::Signature), range);
+                self.locate_edge(ranges, (id, to, RefKind::TraitBound), range);
+            }
+        }
+
+        // Id order keeps the first reference of an edge the same on every run.
+        let mut crates: Vec<Crate> = self.crate_ids.keys().copied().collect();
+        crates.sort_unstable_by_key(|krate| self.crate_ids[krate]);
+        for imp in crates
+            .into_iter()
+            .flat_map(|krate| Impl::all_in_crate(self.db, krate))
+        {
+            let Some(&from) = imp
+                .self_ty(self.db)
+                .as_adt()
+                .and_then(|adt| self.item_ids.get(&ModuleDef::from(adt)))
+            else {
+                continue;
+            };
+            let named = catch_unwind(AssertUnwindSafe(|| {
+                let source = sema.source(imp)?;
+                Some(self.named_items(&sema, source.value.syntax()))
+            }));
+            for (to, range) in named.ok().flatten().unwrap_or_default() {
+                self.locate_edge(ranges, (from, to, RefKind::Impl), range);
+                self.locate_edge(ranges, (from, to, RefKind::TraitBound), range);
+            }
+        }
+
+        for &module in self.module_ids.keys() {
+            let id = self.item_ids[&ModuleDef::Module(module)];
+            let found = catch_unwind(AssertUnwindSafe(|| {
+                let item = module.declaration_source(self.db).and_then(|source| {
+                    sema.module_definition_node(module.parent(self.db)?);
+                    let visibility = source.value.visibility();
+                    locate::declaration(&sema, &source, visibility)
+                });
+                (item, self.imported_items(&sema, module))
+            }));
+            let Ok((item, imported)) = found else {
+                continue;
+            };
+            if let Some(item) = item {
+                ranges.items.insert(id, item);
+            }
+            for (to, range) in imported {
+                self.locate_edge(ranges, (id, to, RefKind::Import), range);
+            }
+        }
+    }
+
+    /// Keeps `range` for an existing edge that has no location yet.
+    fn locate_edge(&self, ranges: &mut Ranges, edge: (ItemId, ItemId, RefKind), range: FileRange) {
+        if self.edges.contains_key(&edge) {
+            ranges.edges.entry(edge).or_insert(range);
+        }
+    }
+
+    /// The items a declaration names outside its bodies, in source order.
+    fn named_items(
+        &self,
+        sema: &Semantics<'_, RootDatabase>,
+        declaration: &SyntaxNode,
+    ) -> Vec<(ItemId, FileRange)> {
+        locate::header_paths(declaration)
+            .into_iter()
+            .filter_map(|path| {
+                Some((
+                    self.resolve_item(sema, &path)?,
+                    sema.original_range(path.syntax()),
+                ))
+            })
+            .collect()
+    }
+
+    /// The items the `use` declarations of `module` name one by one. A glob names
+    /// none, so its edges stay without a location of their own.
+    fn imported_items(
+        &self,
+        sema: &Semantics<'_, RootDatabase>,
+        module: Module,
+    ) -> Vec<(ItemId, FileRange)> {
+        sema.module_definition_node(module);
+        module_use_items(self.db, module)
+            .iter()
+            .flat_map(|item| item.syntax().descendants().filter_map(ast::UseTree::cast))
+            .filter(|tree| tree.use_tree_list().is_none() && tree.star_token().is_none())
+            .filter_map(|tree| {
+                let to = self.resolve_item(sema, &tree.path()?)?;
+                Some((to, sema.original_range(tree.syntax())))
+            })
+            .collect()
+    }
+
+    fn resolve_item(&self, sema: &Semantics<'_, RootDatabase>, path: &ast::Path) -> Option<ItemId> {
+        match sema.resolve_path(path)? {
+            PathResolution::Def(def) => self.item_ids.get(&def).copied(),
+            _ => None,
         }
     }
 
@@ -868,6 +1007,36 @@ impl<'db> Builder<'db> {
         graph.compute_public_api_with_reexports(&public_reexports);
         graph
     }
+}
+
+/// Where a definition is declared.
+fn definition_ranges(sema: &Semantics<'_, RootDatabase>, def: ModuleDef) -> Option<ItemRanges> {
+    match def {
+        ModuleDef::Function(it) => locate::definition(sema, it),
+        ModuleDef::Adt(hir::Adt::Struct(it)) => locate::definition(sema, it),
+        ModuleDef::Adt(hir::Adt::Enum(it)) => locate::definition(sema, it),
+        ModuleDef::Adt(hir::Adt::Union(it)) => locate::definition(sema, it),
+        ModuleDef::EnumVariant(it) => locate::definition(sema, it),
+        ModuleDef::Const(it) => locate::definition(sema, it),
+        ModuleDef::Static(it) => locate::definition(sema, it),
+        ModuleDef::Trait(it) => locate::definition(sema, it),
+        ModuleDef::TypeAlias(it) => locate::definition(sema, it),
+        ModuleDef::Macro(it) => locate::declaration(sema, &sema.source(it)?, None),
+        ModuleDef::Module(_) | ModuleDef::BuiltinType(_) => None,
+    }
+}
+
+/// The syntax of a definition that can carry signature or bound edges.
+fn definition_node(sema: &Semantics<'_, RootDatabase>, def: ModuleDef) -> Option<SyntaxNode> {
+    Some(match def {
+        ModuleDef::Function(it) => sema.source(it)?.value.syntax().clone(),
+        ModuleDef::Adt(it) => sema.source(it)?.value.syntax().clone(),
+        ModuleDef::Const(it) => sema.source(it)?.value.syntax().clone(),
+        ModuleDef::Static(it) => sema.source(it)?.value.syntax().clone(),
+        ModuleDef::Trait(it) => sema.source(it)?.value.syntax().clone(),
+        ModuleDef::TypeAlias(it) => sema.source(it)?.value.syntax().clone(),
+        _ => return None,
+    })
 }
 
 /// The segments of a path as plain strings (`crate`/`self`/`super` keywords are
@@ -931,7 +1100,7 @@ fn body_targets(
     db: &RootDatabase,
     item_ids: &HashMap<ModuleDef, ItemId>,
     function: hir::Function,
-) -> Vec<ItemId> {
+) -> Vec<(ItemId, FileRange)> {
     let Some(source) = sema.source(function) else {
         return Vec::new();
     };
@@ -947,7 +1116,7 @@ fn value_init_targets(
     db: &RootDatabase,
     item_ids: &HashMap<ModuleDef, ItemId>,
     value: ValueBody,
-) -> Vec<ItemId> {
+) -> Vec<(ItemId, FileRange)> {
     // The initializer is the first expression child of the item node; there is
     // no `body()` accessor on `ast::Const`/`ast::Static`.
     let item = match value {
@@ -967,7 +1136,7 @@ fn resolve_refs(
     db: &RootDatabase,
     item_ids: &HashMap<ModuleDef, ItemId>,
     root: &SyntaxNode,
-) -> Vec<ItemId> {
+) -> Vec<(ItemId, FileRange)> {
     let mut targets = Vec::new();
     collect_refs(sema, db, item_ids, root, 0, &mut targets);
     targets
@@ -982,7 +1151,7 @@ fn collect_refs(
     item_ids: &HashMap<ModuleDef, ItemId>,
     root: &SyntaxNode,
     depth: u32,
-    targets: &mut Vec<ItemId>,
+    targets: &mut Vec<(ItemId, FileRange)>,
 ) {
     /// Caps macro-expansion recursion; real call graphs nest far shallower.
     const MAX_MACRO_DEPTH: u32 = 16;
@@ -992,20 +1161,22 @@ fn collect_refs(
             if let Some(PathResolution::Def(def)) = sema.resolve_path(&path)
                 && let Some(&to) = item_ids.get(&def)
             {
-                targets.push(to);
+                targets.push((to, sema.original_range(path.syntax())));
             }
         } else if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
             if let Some(function) = sema.resolve_method_call(&call)
                 && let Some(&to) = item_ids.get(&ModuleDef::Function(function))
             {
-                targets.push(to);
+                let name = call.name_ref();
+                let named = name.as_ref().map_or(call.syntax(), |name| name.syntax());
+                targets.push((to, sema.original_range(named)));
             }
         } else if let Some(field_expr) = ast::FieldExpr::cast(node.clone()) {
             // A field access `x.field` couples to the ADT that owns the field.
             if let Some(field) = sema.resolve_field(&field_expr).and_then(|f| f.left()) {
                 let owner = ModuleDef::from(field.parent_def(db));
                 if let Some(&to) = item_ids.get(&owner) {
-                    targets.push(to);
+                    targets.push((to, sema.original_range(field_expr.syntax())));
                 }
             }
         } else if let Some(macro_call) = ast::MacroCall::cast(node) {

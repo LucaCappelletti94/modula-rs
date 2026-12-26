@@ -101,7 +101,8 @@ macro_rules! assert_graph_snapshot {
 fn spike_captures_body_level_cross_module_edge() {
     let graph = RaExtractor
         .extract(&opts("spike"))
-        .expect("extraction succeeds");
+        .expect("extraction succeeds")
+        .graph;
 
     // Items for both functions are present.
     let f = graph
@@ -146,7 +147,8 @@ fn extraction_is_deterministic() {
         normalized(
             &RaExtractor
                 .extract(&opts("rich"))
-                .expect("extraction succeeds"),
+                .expect("extraction succeeds")
+                .graph,
         )
     };
     assert_eq!(extract(), extract(), "two extractions must agree");
@@ -157,7 +159,8 @@ fn extraction_is_deterministic() {
 fn field_access_produces_a_body_edge() {
     let graph = RaExtractor
         .extract(&opts("fields"))
-        .expect("extraction succeeds");
+        .expect("extraction succeeds")
+        .graph;
 
     // `read` reaches `Config` only through the `c.value` field access.
     assert!(
@@ -175,7 +178,8 @@ fn field_access_produces_a_body_edge() {
 fn trait_items_impl_bounds_and_impl_trait_produce_edges() {
     let graph = RaExtractor
         .extract(&opts("traits"))
-        .expect("extraction succeeds");
+        .expect("extraction succeeds")
+        .graph;
 
     // Trait method signature: `Store::describe(&self) -> Record` (associated
     // items are type-qualified, so the path is `traits::Store::describe`).
@@ -229,7 +233,8 @@ fn type_containers_partition_a_flat_crate() {
 
     let graph = RaExtractor
         .extract(&opts("flat"))
-        .expect("extraction succeeds");
+        .expect("extraction succeeds")
+        .graph;
 
     // A Type container exists for each struct, parented to the crate root at
     // depth 1 (the crate has no `mod` declarations).
@@ -282,7 +287,8 @@ fn non_local_self_impl_creates_no_container() {
 
     let graph = RaExtractor
         .extract(&opts("nonlocal"))
-        .expect("extraction succeeds");
+        .expect("extraction succeeds")
+        .graph;
 
     // The trait itself gets a container...
     assert!(
@@ -309,7 +315,8 @@ fn enum_and_union_fields_produce_signature_edges() {
 
     let graph = RaExtractor
         .extract(&opts("adts"))
-        .expect("extraction succeeds");
+        .expect("extraction succeeds")
+        .graph;
 
     let kind_of = |path: &str| {
         graph
@@ -343,7 +350,8 @@ fn enum_and_union_fields_produce_signature_edges() {
 fn const_and_static_produce_edges() {
     let graph = RaExtractor
         .extract(&opts("consts"))
-        .expect("extraction succeeds");
+        .expect("extraction succeeds")
+        .graph;
 
     // Body edge from a const initializer: `DERIVED = BASE + 1`.
     assert!(
@@ -367,7 +375,8 @@ fn const_and_static_produce_edges() {
 fn std_generic_wrappers_resolve_to_local_type_arguments() {
     let graph = RaExtractor
         .extract(&opts("stdgen"))
-        .expect("extraction succeeds");
+        .expect("extraction succeeds")
+        .graph;
 
     // Each std-library wrapper (`Vec`, `Option`, `Box`, `Result`) resolves with
     // the sysroot enabled, so the type walk descends into the local argument and
@@ -414,7 +423,8 @@ fn std_generic_wrappers_resolve_to_local_type_arguments() {
 fn trait_bounds_produce_bound_edges() {
     let graph = RaExtractor
         .extract(&opts("bounds"))
-        .expect("extraction succeeds");
+        .expect("extraction succeeds")
+        .graph;
 
     assert!(
         has_edge(
@@ -447,7 +457,8 @@ fn use_imports_produce_import_edges_from_module_nodes() {
 
     let graph = RaExtractor
         .extract(&opts("imports"))
-        .expect("extraction succeeds");
+        .expect("extraction succeeds")
+        .graph;
 
     // Module `b` is a first-class item.
     let b_module = graph
@@ -474,7 +485,8 @@ fn use_imports_produce_import_edges_from_module_nodes() {
 fn pub_use_reexport_marks_item_as_public_api() {
     let graph = RaExtractor
         .extract(&opts("reexport"))
-        .expect("extraction succeeds");
+        .expect("extraction succeeds")
+        .graph;
 
     let is_public = |path: &str| {
         graph
@@ -514,7 +526,8 @@ fn pub_use_reexport_marks_item_as_public_api() {
 fn target_filtering_excludes_tests_and_marks_public_api() {
     let graph = RaExtractor
         .extract(&opts("targets"))
-        .expect("extraction succeeds");
+        .expect("extraction succeeds")
+        .graph;
 
     // Only the library crate is analyzed; the integration test target is gone.
     assert_eq!(graph.crates.len(), 1);
@@ -560,7 +573,8 @@ fn target_filtering_excludes_tests_and_marks_public_api() {
 fn function_like_proc_macro_in_body_is_resolved() {
     let graph = RaExtractor
         .extract(&opts("procfn"))
-        .expect("extraction succeeds");
+        .expect("extraction succeeds")
+        .graph;
 
     // `call_local!()` expands to `local_target()`; the edge exists only via
     // descent into the function-like proc-macro expansion.
@@ -580,7 +594,8 @@ fn function_like_proc_macro_in_body_is_resolved() {
 fn attribute_proc_macro_rewritten_body_is_resolved() {
     let graph = RaExtractor
         .extract(&opts("procfn"))
-        .expect("extraction succeeds");
+        .expect("extraction succeeds")
+        .graph;
 
     // `#[wrap]` rewrites the body to `local_target()`; the edge exists only if
     // the expanded (not the source) body is walked.
@@ -600,7 +615,8 @@ fn attribute_proc_macro_rewritten_body_is_resolved() {
 fn glob_reexport_chain_marks_item_public_api() {
     let graph = RaExtractor
         .extract(&opts("globchain"))
-        .expect("extraction succeeds");
+        .expect("extraction succeeds")
+        .graph;
 
     // `Chained` is reachable only through `pub use relay::*` -> `pub use
     // inner::*`, so following the glob chain is required to mark it public API.
@@ -620,7 +636,8 @@ fn glob_reexport_chain_marks_item_public_api() {
 fn derive_macro_generates_impl_edge() {
     let graph = RaExtractor
         .extract(&opts("procderive"))
-        .expect("extraction succeeds");
+        .expect("extraction succeeds")
+        .graph;
 
     // `#[derive(Tag)]` expands to `impl Tag for Tagged {}`; with the proc-macro
     // server enabled that generated impl is a real internal `Impl` edge.
@@ -640,7 +657,8 @@ fn derive_macro_generates_impl_edge() {
 fn macro_call_body_descent_captures_inner_reference() {
     let graph = RaExtractor
         .extract(&opts("bodymacro"))
-        .expect("extraction succeeds");
+        .expect("extraction succeeds")
+        .graph;
 
     // `build`'s only reference to `make_marker` is inside the `marker!()`
     // expansion, so the edge exists only if the body walk descends into macros.
@@ -682,7 +700,8 @@ fn has_edge_to_containing(
 fn rich_captures_signature_impl_and_method_edges() {
     let graph = RaExtractor
         .extract(&opts("rich"))
-        .expect("extraction succeeds");
+        .expect("extraction succeeds")
+        .graph;
 
     // Signature edge: struct field `Outer { inner: Inner }`.
     assert!(

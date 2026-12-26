@@ -24,7 +24,7 @@ mod builder;
 
 use std::path::{Path, PathBuf};
 
-use modula_ir::CrateGraph;
+use modula_ir::{CrateGraph, SourceMap};
 
 pub use builder::CrateGraphBuilder;
 
@@ -139,7 +139,17 @@ pub trait Frontend {
     -> anyhow::Result<()>;
 }
 
-/// Produces a [`CrateGraph`] for a project. The object-safe dispatch boundary
+/// What an extractor produces for a project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Extraction {
+    /// The dependency graph.
+    pub graph: CrateGraph,
+    /// Where the graph's items and edges are written. Empty for extractors that
+    /// do not track locations.
+    pub locations: SourceMap,
+}
+
+/// Produces an [`Extraction`] for a project. The object-safe dispatch boundary
 /// used by the registry, the CLI, the corpus, and the web flows.
 pub trait Extractor {
     /// The runtime id of the language this extractor handles (see
@@ -147,8 +157,8 @@ pub trait Extractor {
     fn language_id(&self) -> &'static str;
     /// A cheap check of whether `root` is a project this extractor can analyze.
     fn detect(&self, root: &Path) -> bool;
-    /// Extracts the IR for the project described by `req`.
-    fn extract(&self, req: &ExtractRequest) -> anyhow::Result<CrateGraph>;
+    /// Extracts the graph and its locations for the project described by `req`.
+    fn extract(&self, req: &ExtractRequest) -> anyhow::Result<Extraction>;
 }
 
 impl<F: Frontend> Extractor for F {
@@ -160,10 +170,13 @@ impl<F: Frontend> Extractor for F {
         Frontend::detect(self, root)
     }
 
-    fn extract(&self, req: &ExtractRequest) -> anyhow::Result<CrateGraph> {
+    fn extract(&self, req: &ExtractRequest) -> anyhow::Result<Extraction> {
         let mut builder = CrateGraphBuilder::new(self.tool_version());
         self.populate(req, &mut builder)?;
-        builder.finish()
+        Ok(Extraction {
+            graph: builder.finish()?,
+            locations: SourceMap::default(),
+        })
     }
 }
 
@@ -205,7 +218,7 @@ impl Registry {
     }
 
     /// Extracts `req`, using its pinned language or, failing that, detection.
-    pub fn extract(&self, req: &ExtractRequest) -> anyhow::Result<CrateGraph> {
+    pub fn extract(&self, req: &ExtractRequest) -> anyhow::Result<Extraction> {
         let extractor = match &req.language {
             Some(id) => self
                 .for_language(id)
@@ -255,7 +268,7 @@ mod tests {
     #[test]
     fn frontend_extracts_via_blanket_impl_and_analyzes() {
         let req = ExtractRequest::new("/tmp/ts-project").with_language::<TypeScript>();
-        let graph = DummyFrontend.extract(&req).expect("extract");
+        let graph = DummyFrontend.extract(&req).expect("extract").graph;
         assert_eq!(graph.ra_version, "dummy 0");
         // The metric layer must accept a builder-produced graph.
         let result = modula_metrics::analysis::analyze(
@@ -273,12 +286,14 @@ mod tests {
 
         let by_language = registry
             .extract(&ExtractRequest::new("/anywhere").with_language::<TypeScript>())
-            .expect("by language");
+            .expect("by language")
+            .graph;
         assert_eq!(by_language.krate(by_language.root_crate).name, "app");
 
         let by_detection = registry
             .extract(&ExtractRequest::new("/tmp/ts-project"))
-            .expect("by detection");
+            .expect("by detection")
+            .graph;
         assert_eq!(by_detection.krate(by_detection.root_crate).name, "app");
 
         assert!(registry.for_language(Python::ID).is_none());
