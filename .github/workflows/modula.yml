@@ -1,0 +1,16 @@
+name: modula
+
+on: pull_request
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: LucaCappelletti94/modula-rs@main
+        with:
+          pr-number: ${{ github.event.pull_request.number }}

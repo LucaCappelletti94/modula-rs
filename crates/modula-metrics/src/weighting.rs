@@ -81,6 +81,15 @@ impl RefKindWeights {
     }
 }
 
+/// Total dependency weight between the modules of `aggregation`.
+pub fn dependency_weight(aggregation: &crate::module_graph::ModuleAggregation) -> f64 {
+    total(aggregation.inter.values().copied())
+}
+
+pub(crate) fn total(weights: impl Iterator<Item = f64>) -> f64 {
+    weights.sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
