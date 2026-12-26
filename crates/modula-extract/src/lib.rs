@@ -7,10 +7,12 @@
 
 #![forbid(unsafe_code)]
 
+mod allow;
 mod error;
 mod locate;
 mod ra;
 
+pub use allow::allows;
 pub use error::SelectionError;
 
 pub use ra::RaExtractor;
