@@ -196,9 +196,11 @@ impl RaExtractor {
             builder.walk_tests();
 
             let mut ranges = std::mem::take(&mut builder.ranges);
-            for (from, to, kind) in builder.locate(&mut ranges) {
+            let written = builder.locate(&mut ranges);
+            for (from, to, kind) in written.edges {
                 builder.add_edge(from, to, kind);
             }
+            builder.visibility_needs.extend(written.needs);
             Ok(Extraction {
                 graph: builder.finish(),
                 locations: ranges.into_source_map(&db, &vfs, &repository),
@@ -217,6 +219,16 @@ struct UseSite<'a> {
     visible_in: Option<ModuleId>,
     /// Whether only unit tests compile the `use`.
     test_only: bool,
+}
+
+/// What the text of the declarations shows beyond their resolved types and
+/// bounds.
+#[derive(Default)]
+struct Written {
+    /// References such as the bound of an associated type.
+    edges: Vec<(ItemId, ItemId, RefKind)>,
+    /// Items named by an impl outside the module of its type.
+    needs: Vec<VisibilityNeed>,
 }
 
 /// A piece of code that only unit tests compile.
@@ -436,22 +448,27 @@ impl<'db> Builder<'db> {
             if let Some(self_adt) = imp.self_ty(self.db).as_adt()
                 && let Some(&from) = self.item_ids.get(&ModuleDef::from(self_adt))
             {
-                if let Some(trait_) = imp.trait_(self.db)
-                    && let Some(&to) = self.item_ids.get(&ModuleDef::Trait(trait_))
-                {
-                    self.add_edge(from, to, RefKind::Impl);
-                }
-                for param in GenericDef::Impl(imp).type_or_const_params(self.db) {
-                    if let Some(type_param) = param.as_type_param(self.db) {
-                        for bound in type_param.trait_bounds(self.db) {
-                            if let Some(&to) = self.item_ids.get(&ModuleDef::Trait(bound)) {
-                                self.add_edge(from, to, RefKind::TraitBound);
-                            }
-                        }
-                    }
+                for (to, kind) in self.impl_traits(imp) {
+                    self.add_edge(from, to, kind);
                 }
             }
         }
+    }
+
+    /// The trait `imp` implements and the traits its type parameters must have.
+    fn impl_traits(&self, imp: Impl) -> Vec<(ItemId, RefKind)> {
+        let implemented = imp.trait_(self.db).map(|it| (it, RefKind::Impl));
+        let bounds = GenericDef::Impl(imp)
+            .type_or_const_params(self.db)
+            .into_iter()
+            .filter_map(|param| param.as_type_param(self.db))
+            .flat_map(|param| param.trait_bounds(self.db))
+            .map(|it| (it, RefKind::TraitBound));
+        implemented
+            .into_iter()
+            .chain(bounds)
+            .filter_map(|(it, kind)| Some((*self.item_ids.get(&ModuleDef::Trait(it))?, kind)))
+            .collect()
     }
 
     /// Walks every trait's associated items (methods, consts, types), adding them
@@ -1009,12 +1026,9 @@ impl<'db> Builder<'db> {
     /// Finds where every item is declared and where its declaration names the
     /// targets of its signature, bound, impl, and import edges. Each definition
     /// is processed in isolation, like the bodies.
-    ///
-    /// Returns the references written in a declaration that its resolved types
-    /// and bounds do not show, such as the bound of an associated type.
-    fn locate(&self, ranges: &mut Ranges) -> Vec<(ItemId, ItemId, RefKind)> {
+    fn locate(&self, ranges: &mut Ranges) -> Written {
         let sema = Semantics::new(self.db);
-        let mut unseen = Vec::new();
+        let mut written = Written::default();
         for &(def, id) in &self.defs {
             let found = catch_unwind(AssertUnwindSafe(|| {
                 (
@@ -1044,7 +1058,7 @@ impl<'db> Builder<'db> {
                 };
                 if to != id {
                     ranges.edges.entry((id, to, kind)).or_insert(range);
-                    unseen.push((id, to, kind));
+                    written.edges.push((id, to, kind));
                 }
             }
         }
@@ -1056,23 +1070,53 @@ impl<'db> Builder<'db> {
             .into_iter()
             .flat_map(|krate| Impl::all_in_crate(self.db, krate))
         {
-            if !self.module_ids.contains_key(&imp.module(self.db)) || self.is_test_impl(imp) {
-                continue;
-            }
-            let Some(&from) = imp
-                .self_ty(self.db)
-                .as_adt()
-                .and_then(|adt| self.item_ids.get(&ModuleDef::from(adt)))
-            else {
+            let Some(&holder) = self.module_ids.get(&imp.module(self.db)) else {
                 continue;
             };
+            if self.is_test_impl(imp) {
+                continue;
+            }
             let named = catch_unwind(AssertUnwindSafe(|| {
                 let source = sema.source(imp)?;
                 Some(self.named_items(&sema, source.value.syntax()))
             }));
-            for (to, range) in named.ok().flatten().unwrap_or_default() {
-                self.locate_edge(ranges, (from, to, RefKind::Impl), range);
-                self.locate_edge(ranges, (from, to, RefKind::TraitBound), range);
+            let mut named = named.ok().flatten().unwrap_or_default();
+            // A module is only the qualifier of a longer path.
+            named.retain(|(to, _)| self.items[to.index()].kind != ItemKind::Module);
+
+            let self_adt = imp.self_ty(self.db).as_adt();
+            if self_adt.is_none_or(|adt| adt.module(self.db) != imp.module(self.db)) {
+                written
+                    .needs
+                    .extend(named.iter().map(|&(item, _)| VisibilityNeed {
+                        item,
+                        visible_in: Some(holder),
+                    }));
+            }
+            let Some(&from) = self_adt.and_then(|adt| self.item_ids.get(&ModuleDef::from(adt)))
+            else {
+                continue;
+            };
+            let counted = self.impl_traits(imp);
+            for (to, range) in named {
+                if counted.iter().any(|&(trait_, _)| trait_ == to) {
+                    self.locate_edge(ranges, (from, to, RefKind::Impl), range);
+                    self.locate_edge(ranges, (from, to, RefKind::TraitBound), range);
+                    continue;
+                }
+                let kind = if self.items[to.index()].kind == ItemKind::Trait {
+                    RefKind::TraitBound
+                } else if imp.trait_(self.db).is_some() {
+                    // The compiler lets the header of a trait impl name items
+                    // narrower than its type, unlike an inherent impl.
+                    RefKind::Impl
+                } else {
+                    RefKind::Signature
+                };
+                if to != from {
+                    ranges.edges.entry((from, to, kind)).or_insert(range);
+                    written.edges.push((from, to, kind));
+                }
             }
         }
 
@@ -1096,7 +1140,7 @@ impl<'db> Builder<'db> {
                 self.locate_edge(ranges, (id, to, RefKind::Import), range);
             }
         }
-        unseen
+        written
     }
 
     /// Keeps `range` for an existing edge that has no location yet.
