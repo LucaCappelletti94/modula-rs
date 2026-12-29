@@ -452,6 +452,34 @@ fn trait_bounds_produce_bound_edges() {
 
 #[test]
 #[ignore = "loads a cargo workspace via rust-analyzer; run with --include-ignored"]
+fn a_supertrait_counts_once_from_the_trait_that_names_it() {
+    let graph = RaExtractor
+        .extract(&opts("bounds"))
+        .expect("extraction succeeds")
+        .graph;
+    let supertraits: Vec<_> = graph
+        .edges
+        .iter()
+        .map(|edge| {
+            (
+                graph.item(edge.from).canonical_path.as_str(),
+                graph.item(edge.to).canonical_path.as_str(),
+                edge.weight,
+            )
+        })
+        .filter(|(from, ..)| from.starts_with("bounds::Sub"))
+        .collect();
+    assert_eq!(
+        supertraits,
+        [
+            ("bounds::Sub", "bounds::Super", 1),
+            ("bounds::SubSub", "bounds::Sub", 1),
+        ]
+    );
+}
+
+#[test]
+#[ignore = "loads a cargo workspace via rust-analyzer; run with --include-ignored"]
 fn every_item_a_declaration_names_produces_an_edge() {
     let graph = RaExtractor
         .extract(&opts("bounds"))

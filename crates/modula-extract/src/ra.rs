@@ -818,17 +818,11 @@ impl<'db> Builder<'db> {
             };
 
             let mut traits: Vec<hir::Trait> = Vec::new();
+            // The `Self` parameter of a trait carries its supertraits.
             if let Some(generic) = generic {
                 for param in generic.type_or_const_params(self.db) {
                     if let Some(type_param) = param.as_type_param(self.db) {
                         traits.extend(type_param.trait_bounds(self.db));
-                    }
-                }
-            }
-            if let ModuleDef::Trait(trait_) = def {
-                for supertrait in trait_.all_supertraits(self.db) {
-                    if supertrait != trait_ {
-                        traits.push(supertrait);
                     }
                 }
             }

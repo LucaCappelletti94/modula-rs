@@ -9,6 +9,9 @@ pub trait Super {}
 /// A trait with a supertrait (`Sub -> Super` bound edge).
 pub trait Sub: Super {}
 
+/// Reaches `Super` only through `Sub`.
+pub trait SubSub: Sub {}
+
 /// Generic function bounded by `LocalTrait` (`f -> LocalTrait` bound edge).
 pub fn f<T: LocalTrait>(_t: T) {}
 
