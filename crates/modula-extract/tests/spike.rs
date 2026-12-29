@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use modula_extract::RaExtractor;
 use modula_extract_api::{ExtractRequest, Extractor};
-use modula_ir::{CrateGraph, RefKind, Visibility};
+use modula_ir::{CrateGraph, ItemId, RefKind, Visibility};
 
 fn fixture_manifest(name: &str) -> PathBuf {
     [
@@ -492,6 +492,59 @@ fn every_item_a_declaration_names_produces_an_edge() {
         })
         .expect("S -> LocalTrait edge");
     assert_eq!(bound.weight, 1, "a bound found twice counts once");
+}
+
+#[test]
+#[ignore = "loads a cargo workspace via rust-analyzer; run with --include-ignored"]
+fn every_item_an_impl_header_names_produces_an_edge() {
+    let graph = RaExtractor
+        .extract(&opts("bounds"))
+        .expect("extraction succeeds")
+        .graph;
+    let path = |id: ItemId| graph.items[id.index()].canonical_path.as_str();
+
+    let mut from_wrapper: Vec<_> = graph
+        .edges
+        .iter()
+        .filter(|edge| path(edge.from) == "bounds::Wrapper")
+        .map(|edge| (path(edge.to), edge.kind, edge.weight))
+        .collect();
+    from_wrapper.sort_unstable();
+    assert_eq!(
+        from_wrapper,
+        [
+            ("bounds::Convert", RefKind::TraitBound, 1),
+            ("bounds::Convert", RefKind::Impl, 1),
+            ("bounds::Holder", RefKind::TraitBound, 1),
+            ("bounds::Holder::Held", RefKind::Impl, 1),
+            ("bounds::Input", RefKind::Impl, 1),
+            ("bounds::Output", RefKind::Signature, 1),
+            ("bounds::Super", RefKind::TraitBound, 1),
+        ]
+    );
+
+    let mut needed_elsewhere: Vec<_> = graph
+        .visibility_needs
+        .iter()
+        .filter(|need| {
+            need.visible_in.is_some_and(|module| {
+                graph.modules[module.index()].canonical_path == "bounds::elsewhere"
+            })
+        })
+        .map(|need| path(need.item))
+        .collect();
+    needed_elsewhere.sort_unstable();
+    assert_eq!(
+        needed_elsewhere,
+        [
+            "bounds::Aliased",
+            "bounds::Convert",
+            "bounds::Input",
+            "bounds::Output",
+            "bounds::Super",
+        ],
+        "an impl sees what its header names, wherever its type is"
+    );
 }
 
 #[test]

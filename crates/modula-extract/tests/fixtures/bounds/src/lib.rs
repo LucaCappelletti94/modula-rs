@@ -44,3 +44,28 @@ pub mod names {
     /// An alias of a foreign type.
     pub type Name = u32;
 }
+
+/// A trait with a parameter.
+pub trait Convert<T> {}
+
+/// Named only as a trait argument of an impl.
+pub struct Input;
+
+/// Named only in a `where` clause of an inherent impl.
+pub struct Output;
+
+/// Everything it depends on is written in its impls.
+pub struct Wrapper<H> {
+    _holder: H,
+}
+
+impl<H: Holder> Convert<Input> for Wrapper<H> where H::Held: Super {}
+
+impl<H> Wrapper<H> where H: Convert<Output> {}
+
+/// Implements a trait away from the type and the trait.
+pub mod elsewhere {
+    impl super::Convert<super::Input> for super::Aliased {}
+
+    impl<T: super::Super> super::Convert<super::Output> for Option<T> {}
+}
